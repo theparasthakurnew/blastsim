@@ -1,0 +1,67 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.4",
+  "resource_changes": [
+    {
+      "address": "aws_iam_policy.billing_s3_access",
+      "mode": "managed",
+      "type": "aws_iam_policy",
+      "name": "billing_s3_access",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "arn": "arn:aws:iam::111122223333:policy/prod-billing-worker-s3",
+          "name": "prod-billing-worker-s3",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:ListBucket\"],\"Resource\":[\"arn:aws:s3:::corp-prod-invoices/*\",\"arn:aws:s3:::corp-prod-invoices\"]}]}"
+        },
+        "after": {
+          "arn": "arn:aws:iam::111122223333:policy/prod-billing-worker-s3",
+          "name": "prod-billing-worker-s3",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\"],\"Resource\":[\"arn:aws:s3:::corp-prod-invoices/*\"]}]}"
+        }
+      }
+    },
+    {
+      "address": "aws_security_group_rule.rds_internal_pg",
+      "mode": "managed",
+      "type": "aws_security_group_rule",
+      "name": "rds_internal_pg",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "type": "ingress",
+          "from_port": 5432,
+          "to_port": 5432,
+          "protocol": "tcp",
+          "security_group_id": "sg-0a91f4c2prodpg",
+          "cidr_blocks": ["10.20.0.0/16", "10.44.12.0/24"]
+        },
+        "after": {
+          "type": "ingress",
+          "from_port": 5432,
+          "to_port": 5432,
+          "protocol": "tcp",
+          "security_group_id": "sg-0a91f4c2prodpg",
+          "cidr_blocks": ["10.20.0.0/16"]
+        }
+      }
+    },
+    {
+      "address": "aws_cloudwatch_metric_alarm.dev_etl_latency",
+      "mode": "managed",
+      "type": "aws_cloudwatch_metric_alarm",
+      "name": "dev_etl_latency",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "alarm_name": "dev-etl-p95-latency",
+          "threshold": 5000
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blastsim"
+version = "0.1.0"
+description = "Cloud Change Flight Simulator — simulate Terraform IAM & Security Group blast radius against live AWS CloudTrail telemetry before merge."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.9"
+keywords = ["terraform", "aws", "iam", "cloudtrail", "devops", "sre", "blast-radius", "security", "iac"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Security",
+]
+dependencies = []
+
+[project.optional-dependencies]
+aws = ["boto3>=1.28.0"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+blastsim = "blastsim.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/theparasthakurnew/blastsim"
+Issues = "https://github.com/theparasthakurnew/blastsim/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+blastsim = ["data/*.json"]

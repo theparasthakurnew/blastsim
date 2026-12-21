@@ -1,0 +1,87 @@
+{
+  "Records": [
+    {
+      "eventTime": "2026-12-21T14:55:12Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "GetObject",
+      "callCount": 14280,
+      "sourceIPAddress": "10.88.14.21",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "accountId": "482188120901",
+        "arn": "arn:aws:sts::482188120901:assumed-role/svc-invoice-pdf-prod/ecs-task-91a",
+        "sessionContext": {
+          "sessionIssuer": {
+            "userName": "svc-invoice-pdf-prod"
+          }
+        }
+      },
+      "requestParameters": {
+        "bucketName": "corp-prod-invoices",
+        "key": "2026/12/inv-88412.pdf"
+      }
+    },
+    {
+      "eventTime": "2026-12-21T14:51:03Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "GetObject",
+      "callCount": 3890,
+      "sourceIPAddress": "10.88.19.40",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "accountId": "482188120901",
+        "arn": "arn:aws:sts::482188120901:assumed-role/erp-reconciler-prod/lambda-44c",
+        "sessionContext": {
+          "sessionIssuer": {
+            "userName": "erp-reconciler-prod"
+          }
+        }
+      },
+      "requestParameters": {
+        "bucketName": "corp-prod-invoices",
+        "key": "2026/12/gl-batch.json"
+      }
+    },
+    {
+      "eventTime": "2026-12-21T03:00:11Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "GetObject",
+      "callCount": 250,
+      "sourceIPAddress": "10.92.4.15",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "accountId": "773044190118",
+        "arn": "arn:aws:sts::773044190118:assumed-role/tax-archive-export/batch-01",
+        "sessionContext": {
+          "sessionIssuer": {
+            "userName": "tax-archive-export"
+          }
+        }
+      },
+      "requestParameters": {
+        "bucketName": "corp-prod-invoices",
+        "key": "2026/Q4/archive.parquet"
+      }
+    },
+    {
+      "eventTime": "2026-12-21T14:58:44Z",
+      "sourceIPAddress": "10.44.12.18",
+      "dstPort": 5432,
+      "protocol": "tcp",
+      "securityGroupId": "sg-0a91f4c2prodpg",
+      "callerService": "fraud-risk-scorer-prod",
+      "accountId": "910233100442",
+      "connectionCount": 71200
+    },
+    {
+      "eventTime": "2026-12-21T14:58:09Z",
+      "sourceIPAddress": "10.44.12.19",
+      "dstPort": 5432,
+      "protocol": "tcp",
+      "securityGroupId": "sg-0a91f4c2prodpg",
+      "callerService": "fraud-risk-standby-prod",
+      "accountId": "910233100442",
+      "connectionCount": 46640
+    }
+  ]
+}

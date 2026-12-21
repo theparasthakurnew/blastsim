@@ -1,0 +1,109 @@
+name: "BlastSim — Cloud Change Flight Simulator"
+description: "Simulate Terraform IAM & Security Group blast radius against live AWS CloudTrail telemetry and post a verdict directly on your Pull Request."
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  plan_path:
+    description: "Path to Terraform JSON plan generated via `terraform show -json tfplan > tfplan.json`"
+    required: true
+  live_aws:
+    description: "Query live AWS CloudTrail via read-only credentials configured in the workflow ('true' or 'false')"
+    required: false
+    default: "true"
+  events_path:
+    description: "Optional path to offline CloudTrail / VPC Flow Log JSON file (used when live_aws is 'false')"
+    required: false
+    default: ""
+  lookback_days:
+    description: "Days of AWS CloudTrail history to inspect"
+    required: false
+    default: "30"
+  aws_region:
+    description: "AWS region for CloudTrail lookup"
+    required: false
+    default: ""
+  fail_threshold:
+    description: "Fail the CI check if Blast-Radius Score >= threshold (0-100)"
+    required: false
+    default: "50"
+  post_comment:
+    description: "Post or update a sticky Pull Request comment with the BlastSim report ('true' or 'false')"
+    required: false
+    default: "true"
+  github_token:
+    description: "GitHub token used to post Pull Request comments"
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  score:
+    description: "Overall Blast-Radius Score (0-100)"
+    value: ${{ steps.run_blastsim.outputs.score }}
+  status:
+    description: "Simulation status (SAFE or BLOCKED)"
+    value: ${{ steps.run_blastsim.outputs.status }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install BlastSim
+      shell: bash
+      run: |
+        if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
+          pip install --quiet "${{ github.action_path }}[aws]"
+        else
+          pip install --quiet "blastsim[aws]"
+        fi
+
+    - name: Run BlastSim Flight Simulation
+      id: run_blastsim
+      shell: bash
+      run: |
+        ARGS=(check --plan "${{ inputs.plan_path }}" --days "${{ inputs.lookback_days }}" --fail-threshold "${{ inputs.fail_threshold }}" --no-fail)
+        if [ "${{ inputs.live_aws }}" = "true" ]; then
+          ARGS+=(--live)
+          if [ -n "${{ inputs.aws_region }}" ]; then
+            ARGS+=(--region "${{ inputs.aws_region }}")
+          fi
+        elif [ -n "${{ inputs.events_path }}" ]; then
+          ARGS+=(--events "${{ inputs.events_path }}")
+        fi
+
+        blastsim "${ARGS[@]}" --format markdown --output blastsim-comment.md
+        blastsim "${ARGS[@]}" --format json --output blastsim-report.json
+
+        SCORE=$(python3 -c 'import json; d=json.load(open("blastsim-report.json")); print(d["overall_score"])')
+        STATUS=$(python3 -c 'import json; d=json.load(open("blastsim-report.json")); print(d["status"])')
+        echo "score=${SCORE}" >> "$GITHUB_OUTPUT"
+        echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+
+    - name: Post Sticky Pull Request Comment
+      if: inputs.post_comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+      run: |
+        PR_NUMBER="${{ github.event.pull_request.number }}"
+        EXISTING_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+          --jq '.[] | select(.body | contains("<!-- blastsim-report -->")) | .id' | head -n 1 || true)
+        if [ -n "$EXISTING_ID" ]; then
+          gh api --method PATCH "repos/${{ github.repository }}/issues/comments/${EXISTING_ID}" \
+            -F body=@blastsim-comment.md > /dev/null
+        else
+          gh pr comment "$PR_NUMBER" --body-file blastsim-comment.md
+        fi
+
+    - name: Enforce Blast-Radius Merge Gate
+      shell: bash
+      run: |
+        if [ "${{ steps.run_blastsim.outputs.status }}" = "BLOCKED" ]; then
+          echo "::error::BlastSim blocked this change (Score: ${{ steps.run_blastsim.outputs.score }}/100 >= threshold ${{ inputs.fail_threshold }})."
+          exit 2
+        fi
