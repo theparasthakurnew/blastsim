@@ -1,13 +1,14 @@
 # BlastSim — Cloud Change Flight Simulator
 
 [![CI](https://github.com/theparasthakurnew/blastsim/actions/workflows/ci.yml/badge.svg)](https://github.com/theparasthakurnew/blastsim/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/blastsim.svg)](https://pypi.org/project/blastsim/)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/theparasthakurnew/blastsim/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 
 **Simulate the real production blast radius of Terraform IAM & Security Group changes against live AWS CloudTrail telemetry—before you merge.**
 
 <p align="center">
-  <img src="docs/demo-preview.svg" alt="BlastSim preview comparing static terraform plan against live AWS CloudTrail blast-radius verification" width="100%" />
+  <img src="https://raw.githubusercontent.com/theparasthakurnew/blastsim/main/docs/demo-preview.svg" alt="BlastSim preview comparing static terraform plan against live AWS CloudTrail blast-radius verification" width="100%" />
 </p>
 
 > Static `terraform plan` only sees a single state file. It happily reports `0 to add, 1 to change, 0 to destroy` right before an IAM policy or Security Group tweak breaks 14 production microservices in another AWS account.
@@ -83,7 +84,7 @@ Add BlastSim as an automated Pull Request check that posts a sticky blast-radius
 
 ## Least-Privilege Read-Only AWS IAM Policy
 
-BlastSim **never** modifies AWS resources and **never** ships your logs off-premise. It only requires read-only metadata permissions (see [`docs/iam-policy-readonly.json`](docs/iam-policy-readonly.json)):
+BlastSim **never** modifies AWS resources and **never** ships your logs off-premise. It only requires read-only metadata permissions (see [`docs/iam-policy-readonly.json`](https://github.com/theparasthakurnew/blastsim/blob/main/docs/iam-policy-readonly.json)):
 
 ```json
 {
@@ -138,4 +139,4 @@ Have a feature request or want multi-account / enterprise support? Open a GitHub
 
 ## License
 
-Apache 2.0 — see [`LICENSE`](LICENSE).
+Apache 2.0 — see [`LICENSE`](https://github.com/theparasthakurnew/blastsim/blob/main/LICENSE).
