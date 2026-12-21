@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-label="BlastSim preview comparing static terraform plan against live AWS CloudTrail blast-radius verification">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Window Frame -->
+  <rect x="2" y="2" width="956" height="436" rx="14" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Top Chrome Bar -->
+  <path d="M 2 16 Q 2 2 16 2 L 944 2 Q 958 2 958 16 L 958 44 L 2 44 Z" fill="#111827"/>
+  <line x1="2" y1="44" x2="958" y2="44" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Window Traffic Lights -->
+  <circle cx="24" cy="23" r="5.5" fill="#ff5f56"/>
+  <circle cx="42" cy="23" r="5.5" fill="#ffbd2e"/>
+  <circle cx="60" cy="23" r="5.5" fill="#27c93f"/>
+
+  <!-- Window Title -->
+  <text x="480" y="27" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="600">
+    blastsim demo  —  Cloud Change Flight Simulator (v0.1.0)
+  </text>
+
+  <!-- Right Zero-Egress Pill -->
+  <rect x="786" y="12" width="154" height="22" rx="11" fill="#052e16" stroke="#16a34a" stroke-width="1"/>
+  <circle cx="799" cy="23" r="3.5" fill="#4ade80"/>
+  <text x="809" y="27" fill="#86efac" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">
+    BYOC • Read-Only AWS
+  </text>
+
+  <!-- ================= LEFT PANE: STATIC TERRAFORM ================= -->
+  <rect x="20" y="62" width="388" height="356" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Left Pane Header -->
+  <path d="M 20 72 Q 20 62 30 62 L 398 62 Q 408 62 408 72 L 408 98 L 20 98 Z" fill="#1e293b"/>
+  <text x="36" y="84" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">
+    WHAT STATIC TERRAFORM PLAN SEES
+  </text>
+  <rect x="334" y="70" width="60" height="20" rx="5" fill="#334155"/>
+  <text x="364" y="84" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">
+    BLIND
+  </text>
+
+  <!-- Terminal Diff Body -->
+  <text x="36" y="124" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">
+    $ terraform plan -out=tfplan
+  </text>
+  <text x="36" y="148" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">
+    # aws_iam_policy.billing_s3_access
+  </text>
+  <text x="36" y="168" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">
+    ~ resource "aws_iam_policy" "billing" {
+  </text>
+  <text x="36" y="188" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">
+      name = "prod-billing-worker-s3"
+  </text>
+
+  <!-- Removed line -->
+  <rect x="32" y="198" width="364" height="22" rx="4" fill="#450a0a"/>
+  <text x="38" y="213" fill="#fca5a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">
+    - Action = ["s3:GetObject","s3:ListBucket"]
+  </text>
+
+  <!-- Added line -->
+  <rect x="32" y="224" width="364" height="22" rx="4" fill="#052e16"/>
+  <text x="38" y="239" fill="#86efac" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">
+    + Action = ["s3:PutObject"]
+  </text>
+
+  <text x="36" y="264" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">
+    }
+  </text>
+
+  <!-- Plan Summary Box -->
+  <rect x="34" y="284" width="360" height="34" rx="6" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+  <text x="48" y="305" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">
+    Plan: 0 to add, 1 to change, 0 to destroy.
+  </text>
+
+  <!-- Blindspot Warning Footer -->
+  <rect x="34" y="332" width="360" height="70" rx="8" fill="#1c1917" stroke="#78350f" stroke-width="1.2"/>
+  <text x="48" y="354" fill="#fbbf24" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">
+    Single-State Blind Spot
+  </text>
+  <text x="48" y="373" fill="#d6d3d1" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5">
+    Looks harmless in Repo A — completely blind to
+  </text>
+  <text x="48" y="390" fill="#d6d3d1" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5">
+    live callers in other AWS accounts &amp; repos.
+  </text>
+
+  <!-- ================= CENTER INTERCEPT ARROW ================= -->
+  <line x1="414" y1="240" x2="446" y2="240" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round"/>
+  <polygon points="444,232 456,240 444,248" fill="#ef4444"/>
+
+  <!-- ================= RIGHT PANE: BLASTSIM VERDICT ================= -->
+  <rect x="462" y="62" width="478" height="356" rx="10" fill="#0f172a" stroke="#ef4444" stroke-width="1.8"/>
+
+  <!-- Right Pane Header -->
+  <path d="M 462 72 Q 462 62 472 62 L 930 62 Q 940 62 940 72 L 940 100 L 462 100 Z" fill="#450a0a"/>
+  <text x="478" y="85" fill="#fecaca" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">
+    BLASTSIM PR VERDICT (LIVE 30D CLOUDTRAIL)
+  </text>
+  <rect x="814" y="69" width="114" height="22" rx="11" fill="#dc2626"/>
+  <text x="871" y="84" text-anchor="middle" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">
+    BLOCKED 100/100
+  </text>
+
+  <!-- Impact Summary -->
+  <text x="478" y="124" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">
+    aws_iam_policy.billing_s3_access
+  </text>
+  <text x="478" y="144" fill="#fca5a5" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">
+    18,420 active prod calls will break across 2 external AWS accounts
+  </text>
+
+  <!-- Live Callers Table -->
+  <rect x="476" y="158" width="450" height="132" rx="8" fill="#020617" stroke="#1e293b" stroke-width="1"/>
+  <rect x="476" y="158" width="450" height="28" rx="8" fill="#1e293b"/>
+  <text x="488" y="176" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">IMPACTED CALLER</text>
+  <text x="676" y="176" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">ACCOUNT</text>
+  <text x="826" y="176" text-anchor="end" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">LIVE CALLS</text>
+  <text x="878" y="176" text-anchor="middle" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">SCOPE</text>
+
+  <!-- Row 1 -->
+  <text x="488" y="206" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">role/svc-invoice-pdf-prod</text>
+  <text x="676" y="206" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">4821...0901</text>
+  <text x="826" y="206" text-anchor="end" fill="#f87171" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">14,280</text>
+  <rect x="838" y="192" width="80" height="19" rx="4" fill="#451a03" stroke="#d97706" stroke-width="0.9"/>
+  <text x="878" y="205" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700">CROSS-ACCT</text>
+  <line x1="484" y1="219" x2="918" y2="219" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 2 -->
+  <text x="488" y="239" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">role/erp-reconciler-prod</text>
+  <text x="676" y="239" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">4821...0901</text>
+  <text x="826" y="239" text-anchor="end" fill="#f87171" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">3,890</text>
+  <rect x="838" y="225" width="80" height="19" rx="4" fill="#451a03" stroke="#d97706" stroke-width="0.9"/>
+  <text x="878" y="238" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700">CROSS-ACCT</text>
+  <line x1="484" y1="252" x2="918" y2="252" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 3 -->
+  <text x="488" y="272" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">role/tax-archive-export</text>
+  <text x="676" y="272" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">7730...0118</text>
+  <text x="826" y="272" text-anchor="end" fill="#fbbf24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">250</text>
+  <rect x="838" y="258" width="80" height="19" rx="4" fill="#451a03" stroke="#d97706" stroke-width="0.9"/>
+  <text x="878" y="271" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700">CROSS-ACCT</text>
+
+  <!-- Safe Patch Recommendation Box -->
+  <rect x="476" y="304" width="450" height="98" rx="8" fill="#082f49" stroke="#0284c7" stroke-width="1.3"/>
+  <text x="490" y="325" fill="#38bdf8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">
+    AUTO-GENERATED SAFE PATCH RECOMMENDATION
+  </text>
+  <text x="490" y="346" fill="#86efac" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">
+    ✓ Safe to remove: s3:ListBucket (0 calls in 30d)
+  </text>
+  <text x="490" y="366" fill="#fecaca" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">
+    ✕ KEEP s3:GetObject for active cross-acct callers
+  </text>
+  <text x="490" y="388" fill="#bae6fd" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5">
+    + Also caught: SG port 5432 CIDR removal (117,840 live prod conns)
+  </text>
+</svg>

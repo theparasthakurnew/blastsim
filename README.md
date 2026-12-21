@@ -6,6 +6,10 @@
 
 **Simulate the real production blast radius of Terraform IAM & Security Group changes against live AWS CloudTrail telemetry—before you merge.**
 
+<p align="center">
+  <img src="docs/demo-preview.svg" alt="BlastSim preview comparing static terraform plan against live AWS CloudTrail blast-radius verification" width="100%" />
+</p>
+
 > Static `terraform plan` only sees a single state file. It happily reports `0 to add, 1 to change, 0 to destroy` right before an IAM policy or Security Group tweak breaks 14 production microservices in another AWS account.
 >
 > **BlastSim** cross-checks planned Terraform removals against live runtime AWS telemetry, calculates a transparent **0–100 Blast-Radius Score**, suggests a **safe least-privilege patch**, and posts the verdict directly on your Pull Request.
