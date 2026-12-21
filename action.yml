@@ -1,5 +1,5 @@
 name: "BlastSim — Cloud Change Flight Simulator"
-description: "Simulate Terraform IAM & Security Group blast radius against live AWS CloudTrail telemetry and post a verdict directly on your Pull Request."
+description: "Check Terraform IAM & Security Group blast radius against live AWS CloudTrail before PR merge."
 branding:
   icon: "shield"
   color: "red"
