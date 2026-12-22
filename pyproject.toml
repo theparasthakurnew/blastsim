@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blastsim"
-version = "0.1.0"
-description = "Cloud Change Flight Simulator — simulate Terraform IAM & Security Group blast radius against live AWS CloudTrail telemetry before merge."
+version = "0.2.0"
+description = "Multi-Cloud Change Flight Simulator — simulate AWS & GCP Terraform IAM/firewall blast radius against live CloudTrail & Cloud Audit Logs before merge."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.9"
-keywords = ["terraform", "aws", "iam", "cloudtrail", "devops", "sre", "blast-radius", "security", "iac"]
+keywords = ["terraform", "aws", "gcp", "google-cloud", "iam", "cloudtrail", "audit-logs", "devops", "sre", "blast-radius", "security", "iac"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -29,6 +29,8 @@ dependencies = []
 
 [project.optional-dependencies]
 aws = ["boto3>=1.28.0"]
+gcp = ["google-cloud-logging>=3.8.0"]
+all = ["boto3>=1.28.0", "google-cloud-logging>=3.8.0"]
 dev = ["pytest>=7.0"]
 
 [project.scripts]

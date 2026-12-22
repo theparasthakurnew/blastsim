@@ -1,0 +1,85 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.4",
+  "resource_changes": [
+    {
+      "address": "google_storage_bucket_iam_binding.invoices_viewer",
+      "mode": "managed",
+      "type": "google_storage_bucket_iam_binding",
+      "name": "invoices_viewer",
+      "provider_name": "registry.terraform.io/hashicorp/google",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "bucket": "corp-prod-invoices-gcs",
+          "project": "prod-shared-01",
+          "role": "roles/storage.objectViewer",
+          "members": [
+            "serviceAccount:invoice-pdf-worker@prod-finance-02.iam.gserviceaccount.com",
+            "serviceAccount:legacy-audit-bot@dev-sandbox-09.iam.gserviceaccount.com",
+            "serviceAccount:platform-reader@prod-shared-01.iam.gserviceaccount.com"
+          ]
+        },
+        "after": {
+          "bucket": "corp-prod-invoices-gcs",
+          "project": "prod-shared-01",
+          "role": "roles/storage.objectViewer",
+          "members": [
+            "serviceAccount:platform-reader@prod-shared-01.iam.gserviceaccount.com"
+          ]
+        }
+      }
+    },
+    {
+      "address": "google_compute_firewall.allow_cloudsql_internal",
+      "mode": "managed",
+      "type": "google_compute_firewall",
+      "name": "allow_cloudsql_internal",
+      "provider_name": "registry.terraform.io/hashicorp/google",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "name": "allow-prod-cloudsql-pg",
+          "project": "prod-shared-01",
+          "direction": "INGRESS",
+          "disabled": false,
+          "source_ranges": ["10.20.0.0/16", "10.64.8.0/24"],
+          "allow": [
+            {
+              "protocol": "tcp",
+              "ports": ["5432"]
+            }
+          ]
+        },
+        "after": {
+          "name": "allow-prod-cloudsql-pg",
+          "project": "prod-shared-01",
+          "direction": "INGRESS",
+          "disabled": false,
+          "source_ranges": ["10.20.0.0/16"],
+          "allow": [
+            {
+              "protocol": "tcp",
+              "ports": ["5432"]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "google_monitoring_alert_policy.dev_latency",
+      "mode": "managed",
+      "type": "google_monitoring_alert_policy",
+      "name": "dev_latency",
+      "provider_name": "registry.terraform.io/hashicorp/google",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "display_name": "dev-p95-latency",
+          "project": "prod-shared-01"
+        }
+      }
+    }
+  ]
+}

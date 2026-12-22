@@ -1,5 +1,5 @@
 name: "BlastSim — Cloud Change Flight Simulator"
-description: "Check Terraform IAM & Security Group blast radius against live AWS CloudTrail before PR merge."
+description: "Check AWS & GCP Terraform IAM/firewall blast radius against live CloudTrail & Cloud Audit Logs before merge."
 branding:
   icon: "shield"
   color: "red"
@@ -8,20 +8,28 @@ inputs:
   plan_path:
     description: "Path to Terraform JSON plan generated via `terraform show -json tfplan > tfplan.json`"
     required: true
+  provider:
+    description: "Cloud provider for live telemetry: auto, aws, or gcp (default: auto)"
+    required: false
+    default: "auto"
   live_aws:
-    description: "Query live AWS CloudTrail via read-only credentials configured in the workflow ('true' or 'false')"
+    description: "Enable live read-only cloud telemetry lookup (AWS CloudTrail / GCP Cloud Audit Logs) ('true' or 'false')"
     required: false
     default: "true"
   events_path:
-    description: "Optional path to offline CloudTrail / VPC Flow Log JSON file (used when live_aws is 'false')"
+    description: "Optional path to offline CloudTrail / GCP Cloud Audit Logs / VPC Flow Log JSON file (used when live_aws is 'false')"
     required: false
     default: ""
   lookback_days:
-    description: "Days of AWS CloudTrail history to inspect"
+    description: "Days of cloud telemetry history to inspect"
     required: false
     default: "30"
   aws_region:
     description: "AWS region for CloudTrail lookup"
+    required: false
+    default: ""
+  gcp_project:
+    description: "GCP project ID for live Cloud Audit Logs lookup"
     required: false
     default: ""
   fail_threshold:
@@ -56,21 +64,27 @@ runs:
     - name: Install BlastSim
       shell: bash
       run: |
+        EXTRAS="all"
+        if [ "${{ inputs.provider }}" = "aws" ]; then EXTRAS="aws"; fi
+        if [ "${{ inputs.provider }}" = "gcp" ]; then EXTRAS="gcp"; fi
         if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
-          pip install --quiet "${{ github.action_path }}[aws]"
+          pip install --quiet "${{ github.action_path }}[${EXTRAS}]"
         else
-          pip install --quiet "blastsim[aws]"
+          pip install --quiet "blastsim[${EXTRAS}]"
         fi
 
     - name: Run BlastSim Flight Simulation
       id: run_blastsim
       shell: bash
       run: |
-        ARGS=(check --plan "${{ inputs.plan_path }}" --days "${{ inputs.lookback_days }}" --fail-threshold "${{ inputs.fail_threshold }}" --no-fail)
+        ARGS=(check --plan "${{ inputs.plan_path }}" --provider "${{ inputs.provider }}" --days "${{ inputs.lookback_days }}" --fail-threshold "${{ inputs.fail_threshold }}" --no-fail)
         if [ "${{ inputs.live_aws }}" = "true" ]; then
           ARGS+=(--live)
           if [ -n "${{ inputs.aws_region }}" ]; then
             ARGS+=(--region "${{ inputs.aws_region }}")
+          fi
+          if [ -n "${{ inputs.gcp_project }}" ]; then
+            ARGS+=(--gcp-project "${{ inputs.gcp_project }}")
           fi
         elif [ -n "${{ inputs.events_path }}" ]; then
           ARGS+=(--events "${{ inputs.events_path }}")

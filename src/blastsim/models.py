@@ -12,12 +12,15 @@ class PlannedChange:
 
     address: str
     resource_type: str
-    change_kind: str  # "iam_action_removed", "iam_resource_narrowed", "sg_ingress_removed", "resource_deleted"
+    change_kind: str  # "iam_action_removed", "iam_resource_narrowed", "sg_ingress_removed", "gcp_iam_member_removed", "gcp_iam_permission_removed", "gcp_firewall_ingress_removed", "resource_deleted"
     terraform_actions: List[str]
     target_name: str
-    target_account: str = ""
+    cloud_provider: str = "aws"  # "aws" or "gcp"
+    target_account: str = ""  # AWS account ID or GCP project ID
     removed_actions: List[str] = field(default_factory=list)
     retained_actions: List[str] = field(default_factory=list)
+    removed_members: List[str] = field(default_factory=list)
+    role: str = ""
     affected_resources: List[str] = field(default_factory=list)
     removed_cidrs: List[str] = field(default_factory=list)
     from_port: Optional[int] = None
@@ -91,6 +94,7 @@ class SimulationReport:
             "findings": [
                 {
                     "address": f.change.address,
+                    "cloud_provider": f.change.cloud_provider,
                     "resource_type": f.change.resource_type,
                     "change_kind": f.change.change_kind,
                     "target_name": f.change.target_name,

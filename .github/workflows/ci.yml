@@ -29,9 +29,10 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
-      - name: Smoke-test CLI demo & outputs
+      - name: Smoke-test CLI demo & outputs (AWS + GCP)
         run: |
           blastsim --version
           blastsim demo --no-fail
-          blastsim demo --format markdown --html demo-report.html --no-fail
+          blastsim demo --cloud gcp --no-fail
+          blastsim demo --cloud all --format markdown --html demo-report.html --no-fail
           test -s demo-report.html

@@ -1,10 +1,11 @@
-"""Deterministic 0-100 Blast-Radius Risk Scorer & Safe-Patch Recommender."""
+"""Deterministic 0-100 Blast-Radius Risk Scorer & Safe-Patch Recommender (AWS + GCP)."""
 
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List
 
 from .cloudtrail import match_runtime_callers
+from .gcp import match_gcp_runtime_callers
 from .models import ImpactFinding, PlannedChange, SimulationReport
 
 
@@ -25,20 +26,31 @@ def evaluate_change(
     records: Iterable[Dict[str, Any]],
     target_account: str = "",
 ) -> ImpactFinding:
-    """Compute a transparent 0-100 blast-radius score for a single PlannedChange."""
-    callers, matched_items = match_runtime_callers(change, records, target_account=target_account)
+    """Compute a transparent 0-100 blast-radius score for an AWS or GCP PlannedChange."""
+    is_gcp = change.cloud_provider == "gcp"
+    if is_gcp:
+        callers, matched_items = match_gcp_runtime_callers(change, records, target_project=target_account)
+    else:
+        callers, matched_items = match_runtime_callers(change, records, target_account=target_account)
+
     total_calls = sum(c.call_count for c in callers)
     cross_accounts = {c.account_id for c in callers if c.is_cross_account}
     cross_count = len(cross_accounts)
     has_tier1 = any("Tier-1" in c.estimated_tier for c in callers)
 
-    if change.change_kind == "sg_ingress_removed":
+    if change.change_kind in ("sg_ingress_removed", "gcp_firewall_ingress_removed"):
         candidates = change.removed_cidrs
+    elif change.change_kind == "gcp_iam_member_removed":
+        candidates = change.removed_members
     else:
         candidates = change.removed_actions
 
     unsafe_removals = sorted(matched_items)
     safe_removals = sorted(set(candidates) - matched_items)
+
+    boundary_singular = "GCP project" if is_gcp else "AWS account"
+    boundary_plural = "GCP projects" if is_gcp else "AWS accounts"
+    cross_label = "Cross-project" if is_gcp else "Cross-account"
 
     rationale: List[str] = []
     score = 0
@@ -51,7 +63,6 @@ def evaluate_change(
             score = 10
             rationale.append("0 live callers observed in lookback window (+10 baseline config-change risk).")
     else:
-        # 1. Volume component (up to +62)
         if total_calls >= 10000:
             score += 62
             rationale.append(f"High production call volume: {total_calls:,} live calls observed (+62).")
@@ -65,21 +76,18 @@ def evaluate_change(
             score += 24
             rationale.append(f"Live runtime traffic detected: {total_calls:,} call(s) observed (+24).")
 
-        # 2. Cross-account blind-spot multiplier (up to +20)
         if cross_count >= 2:
             score += 20
-            rationale.append(f"Cross-account blast radius: {cross_count} external AWS accounts depend on this (+20).")
+            rationale.append(f"{cross_label} blast radius: {cross_count} external {boundary_plural} depend on this (+20).")
         elif cross_count == 1:
             score += 14
-            rationale.append("Cross-account dependency: 1 external AWS account calls this resource (+14).")
+            rationale.append(f"{cross_label} dependency: 1 external {boundary_singular} calls this resource (+14).")
 
-        # 3. Multiple distinct services/callers (up to +12)
         if len(callers) > 1:
             extra = min(12, (len(callers) - 1) * 5)
             score += extra
             rationale.append(f"Multi-service impact: {len(callers)} distinct callers affected (+{extra}).")
 
-        # 4. Tier-1 / Production naming signal (+10)
         if has_tier1:
             score += 10
             rationale.append("Tier-1 / production workload naming detected on active caller(s) (+10).")
@@ -87,26 +95,36 @@ def evaluate_change(
     score = min(100, score)
     severity = score_to_severity(score)
 
-    # Actionable Safe-Patch Recommendation
     if not callers:
         recommendation = (
             f"Safe to apply: 0 live callers matched {', '.join(candidates) or change.target_name} "
             "during the telemetry window."
         )
-    elif change.change_kind == "sg_ingress_removed":
+    elif change.change_kind in ("sg_ingress_removed", "gcp_firewall_ingress_removed"):
         active_ips = sorted({c.source_ip for c in callers if c.source_ip})
         ip_hint = ", ".join(f"{ip}/32" for ip in active_ips[:4])
+        rule_kind = "GCP firewall source_ranges" if is_gcp else "Security Group CIDR rule"
+        port_txt = f" on port {change.from_port}" if change.from_port is not None else ""
         recommendation = (
-            f"Do NOT drop {', '.join(unsafe_removals)} on port {change.from_port}. "
-            f"Instead, narrow the CIDR rule to verified active hosts ({ip_hint}) to satisfy least-privilege safely."
+            f"Do NOT drop {', '.join(unsafe_removals)}{port_txt}. "
+            f"Instead, narrow the {rule_kind} to verified active hosts ({ip_hint}) to satisfy least-privilege safely."
         )
-    else:
+    elif change.change_kind == "gcp_iam_member_removed":
         parts: List[str] = []
+        if safe_removals:
+            parts.append(f"Safe to revoke {', '.join(safe_removals)} (0 Cloud Audit Log calls observed).")
+        parts.append(
+            f"KEEP {change.role} for active principal(s) ({', '.join(unsafe_removals)}) "
+            f"or migrate them to a narrower IAM Condition / custom role before applying."
+        )
+        recommendation = " ".join(parts)
+    else:
+        parts = []
         if safe_removals:
             parts.append(f"Safe to remove {', '.join(safe_removals)} (0 live calls observed).")
         parts.append(
             f"KEEP {', '.join(unsafe_removals)} for active caller(s) "
-            f"({', '.join(c.principal for c in callers[:3])}) or scope to their exact ARN prefix before merging."
+            f"({', '.join(c.principal for c in callers[:3])}) or scope to their exact resource prefix before merging."
         )
         recommendation = " ".join(parts)
 

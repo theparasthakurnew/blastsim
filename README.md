@@ -5,7 +5,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/theparasthakurnew/blastsim/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 
-**Simulate the real production blast radius of Terraform IAM & Security Group changes against live AWS CloudTrail telemetry—before you merge.**
+**Simulate the real production blast radius of AWS & Google Cloud (GCP) Terraform IAM and firewall changes against live CloudTrail & Cloud Audit Logs—before you merge.**
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/theparasthakurnew/blastsim/main/docs/demo-preview.svg" alt="BlastSim preview comparing static terraform plan against live AWS CloudTrail blast-radius verification" width="100%" />
@@ -17,11 +17,19 @@
 
 ---
 
-## Try It in 10 Seconds (Zero AWS Credentials Needed)
+## Try It in 10 Seconds (Zero Cloud Credentials Needed)
 
 ```bash
 pip install blastsim
+
+# AWS demo (cross-account IAM + Security Group breakage)
 blastsim demo
+
+# Google Cloud (GCP) demo (cross-project IAM binding + VPC Firewall breakage)
+blastsim demo --cloud gcp
+
+# Multi-Cloud demo (AWS + GCP combined)
+blastsim demo --cloud all
 ```
 
 Or generate an interactive offline HTML blast-radius graph:
@@ -37,8 +45,8 @@ blastsim demo --html blastsim-report.html
 | Problem | Static `terraform plan` | **BlastSim** |
 | :--- | :---: | :---: |
 | Detects syntax & single-state diffs | Yes | Yes |
-| Sees **cross-account callers** in separate Terraform repos | No | **Yes (via live CloudTrail)** |
-| Verifies CIDR removals via real subnet math | No | **Yes (via IP/CIDR telemetry)** |
+| Sees **cross-account / cross-project callers** in separate Terraform repos | No | **Yes (AWS CloudTrail + GCP Cloud Audit Logs)** |
+| Verifies AWS SG & GCP Firewall CIDR removals via real subnet math | No | **Yes (IP/CIDR telemetry)** |
 | Tells you which IAM actions are **safe** vs. **unsafe** to remove | No | **Yes (Safe Patch split)** |
 | Blocks risky human & AI-agent PRs in CI | No | **Yes (Exit code 2 + PR Bot)** |
 | Leaves your AWS perimeter / sends logs to SaaS? | N/A | **Never (100% Local / BYOC)** |
@@ -53,9 +61,18 @@ terraform plan -out=tfplan
 terraform show -json tfplan > tfplan.json
 ```
 
-### 2. Run BlastSim against live AWS CloudTrail (Read-Only)
+### 2. Run BlastSim against Live AWS CloudTrail or GCP Cloud Audit Logs (Read-Only)
 ```bash
+# AWS
 pip install "blastsim[aws]"
+blastsim check --plan tfplan.json --live --days 30
+
+# Google Cloud (GCP)
+pip install "blastsim[gcp]"
+blastsim check --plan tfplan.json --live --gcp-project prod-shared-01 --days 30
+
+# Multi-cloud (auto-detects AWS + GCP resources from your plan)
+pip install "blastsim[all]"
 blastsim check --plan tfplan.json --live --days 30
 ```
 
@@ -82,9 +99,11 @@ Add BlastSim as an automated Pull Request check that posts a sticky blast-radius
 
 ---
 
-## Least-Privilege Read-Only AWS IAM Policy
+## Least-Privilege Read-Only Cloud Policies (AWS & GCP)
 
-BlastSim **never** modifies AWS resources and **never** ships your logs off-premise. It only requires read-only metadata permissions (see [`docs/iam-policy-readonly.json`](https://github.com/theparasthakurnew/blastsim/blob/main/docs/iam-policy-readonly.json)):
+BlastSim **never** modifies cloud resources and **never** ships your logs off-premise.
+
+**AWS** ([`docs/iam-policy-readonly.json`](https://github.com/theparasthakurnew/blastsim/blob/main/docs/iam-policy-readonly.json)):
 
 ```json
 {
@@ -110,6 +129,9 @@ BlastSim **never** modifies AWS resources and **never** ships your logs off-prem
 }
 ```
 
+**Google Cloud (GCP)** ([`docs/gcp-role-readonly.yaml`](https://github.com/theparasthakurnew/blastsim/blob/main/docs/gcp-role-readonly.yaml)):
+Only requires read-only audit log viewing (`logging.logEntries.list`, `iam.roles.get`, `compute.firewalls.get` — or built-in `roles/logging.viewer`).
+
 ---
 
 ## Transparent 0–100 Blast-Radius Scoring
@@ -130,9 +152,10 @@ Every finding includes a full point-by-point breakdown:
 - [x] CIDR subnet matching for Security Group ingress removals
 - [x] Terminal, GitHub PR Markdown, JSON, and self-contained HTML graph reports
 - [x] Composite GitHub Action (`action.yml`)
+- [x] Google Cloud (GCP) IAM bindings, members, custom roles, VPC firewalls & Cloud Audit Logs
 - [ ] AWS CloudTrail Lake & Athena backend for 90-day high-volume trails
-- [ ] Multi-account AWS Organizations cross-account graph
-- [ ] Azure Activity Log & GCP Cloud Audit Logs support
+- [ ] Multi-account AWS Organizations / GCP Organization cross-boundary graph
+- [ ] Azure Activity Log & NSG support
 - [ ] ServiceNow CAB auto-approval gate
 
 Have a feature request or want multi-account / enterprise support? Open a GitHub Issue!

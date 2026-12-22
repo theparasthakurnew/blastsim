@@ -48,7 +48,7 @@ def format_terminal(report: SimulationReport) -> str:
     lines.append(_c(bar, "90"))
     lines.append(f"  Plan Source      : {report.plan_source}")
     lines.append(f"  Telemetry Source : {report.telemetry_source} (last {report.lookback_days}d)")
-    lines.append(f"  Target Account   : {report.target_account}")
+    lines.append(f"  Target Acct/Proj : {report.target_account}")
     lines.append(
         f"  Changes Scanned  : {report.total_resource_changes} total | "
         f"{report.analyzed_risky_changes} narrowing/destructive | "
@@ -61,18 +61,22 @@ def format_terminal(report: SimulationReport) -> str:
     else:
         for idx, f in enumerate(report.findings, start=1):
             sev_txt = _c(f"[{f.severity} {f.risk_score}/100]", _sev_color(f.severity))
-            lines.append(f"{idx}. {sev_txt} {_c(f.change.address, '1')} ({f.change.target_name})")
+            cloud_tag = _c(f"[{f.change.cloud_provider.upper()}]", "1;34")
+            lines.append(f"{idx}. {sev_txt} {cloud_tag} {_c(f.change.address, '1')} ({f.change.target_name})")
             lines.append(f"   Diff       : {f.change.raw_summary}")
             if f.impacted_callers:
+                x_noun = "cross-project" if f.change.cloud_provider == "gcp" else "cross-account"
                 lines.append(
                     f"   Live Proof : {f.total_calls_observed:,} live calls across "
-                    f"{len(f.impacted_callers)} caller(s) ({f.cross_account_count} cross-account)"
+                    f"{len(f.impacted_callers)} caller(s) ({f.cross_account_count} {x_noun})"
                 )
                 lines.append("   Callers    :")
                 for c in f.impacted_callers:
-                    xacct = _c(" [CROSS-ACCOUNT]", "1;33") if c.is_cross_account else ""
+                    x_tag = " [CROSS-PROJECT]" if f.change.cloud_provider == "gcp" else " [CROSS-ACCOUNT]"
+                    xacct = _c(x_tag, "1;33") if c.is_cross_account else ""
+                    id_lbl = "proj" if f.change.cloud_provider == "gcp" else "acct"
                     lines.append(
-                        f"     - {c.principal} (acct: {c.account_id}) -> {c.iam_action} "
+                        f"     - {c.principal} ({id_lbl}: {c.account_id}) -> {c.iam_action} "
                         f"| {c.call_count:,} calls | {c.estimated_tier}{xacct}"
                     )
             else:
@@ -109,13 +113,15 @@ def format_markdown(report: SimulationReport) -> str:
 
     for f in report.findings:
         f_icon = "🔴" if f.risk_score >= 60 else ("🟡" if f.risk_score >= 35 else "🟢")
-        lines.append(f"### {f_icon} `{f.change.address}` — Risk Score `{f.risk_score}/100` ({f.severity})")
+        lines.append(f"### {f_icon} `[{f.change.cloud_provider.upper()}]` `{f.change.address}` — Risk Score `{f.risk_score}/100` ({f.severity})")
         lines.append(f"- **Planned Change:** {f.change.raw_summary}")
         lines.append(f"- **Recommended Safe Patch:** {f.recommendation}")
         lines.append("")
 
         if f.impacted_callers:
-            lines.append("| Impacted Caller | AWS Account | Observed Action | Live Volume | Tier | Cross-Account |")
+            acct_col = "GCP Project" if f.change.cloud_provider == "gcp" else "AWS Account"
+            cross_col = "Cross-Project" if f.change.cloud_provider == "gcp" else "Cross-Account"
+            lines.append(f"| Impacted Caller | {acct_col} | Observed Action | Live Volume | Tier | {cross_col} |")
             lines.append("| :--- | :--- | :--- | ---: | :--- | :--- |")
             for c in f.impacted_callers:
                 x_badge = "⚠️ Yes" if c.is_cross_account else "No"
@@ -134,7 +140,7 @@ def format_markdown(report: SimulationReport) -> str:
         lines.append("")
 
     lines.append("---")
-    lines.append("*Generated locally/BYOC by [BlastSim](https://github.com/theparasthakurnew/blastsim) — Read-only AWS telemetry verification.*")
+    lines.append("*Generated locally/BYOC by [BlastSim](https://github.com/theparasthakurnew/blastsim) — Read-only AWS & GCP telemetry verification.*")
     return "\n".join(lines)
 
 

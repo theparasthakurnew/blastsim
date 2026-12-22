@@ -1,4 +1,4 @@
-"""Terraform `show -json` plan parser for IAM & Security Group blast-radius diffs."""
+"""Terraform `show -json` plan parser for AWS & Google Cloud (GCP) IAM and firewall diffs."""
 
 from __future__ import annotations
 
@@ -16,7 +16,39 @@ IAM_POLICY_TYPES = {
     "aws_iam_user_policy",
 }
 
+GCP_IAM_MEMBER_TYPES = {
+    "google_project_iam_member",
+    "google_storage_bucket_iam_member",
+    "google_folder_iam_member",
+    "google_organization_iam_member",
+    "google_service_account_iam_member",
+    "google_secret_manager_secret_iam_member",
+    "google_kms_crypto_key_iam_member",
+    "google_bigquery_dataset_iam_member",
+    "google_pubsub_topic_iam_member",
+    "google_pubsub_subscription_iam_member",
+}
+
+GCP_IAM_BINDING_TYPES = {
+    "google_project_iam_binding",
+    "google_storage_bucket_iam_binding",
+    "google_folder_iam_binding",
+    "google_organization_iam_binding",
+    "google_service_account_iam_binding",
+    "google_secret_manager_secret_iam_binding",
+    "google_kms_crypto_key_iam_binding",
+    "google_bigquery_dataset_iam_binding",
+    "google_pubsub_topic_iam_binding",
+    "google_pubsub_subscription_iam_binding",
+}
+
+GCP_CUSTOM_ROLE_TYPES = {
+    "google_project_iam_custom_role",
+    "google_organization_iam_custom_role",
+}
+
 ACCOUNT_ARN_RE = re.compile(r"arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:(\d{12}):")
+GCP_PROJECT_PATH_RE = re.compile(r"projects/([a-z][a-z0-9-]{4,29})")
 
 
 def _as_list(value: Any) -> List[str]:
@@ -40,11 +72,22 @@ def _extract_account_from_obj(obj: Optional[Dict[str, Any]]) -> str:
             match = ACCOUNT_ARN_RE.search(val)
             if match:
                 return match.group(1)
+    # GCP project ID extraction
+    for key in ("project", "project_id"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for key in ("secret_id", "crypto_key_id", "service_account_id", "network", "self_link"):
+        val = obj.get(key)
+        if isinstance(val, str):
+            m = GCP_PROJECT_PATH_RE.search(val)
+            if m:
+                return m.group(1)
     return ""
 
 
 def _parse_policy_document(raw_policy: Any) -> List[Tuple[Set[str], Set[str]]]:
-    """Return list of (allow_actions, resources) tuples from an IAM policy JSON doc."""
+    """Return list of (allow_actions, resources) tuples from an AWS IAM policy JSON doc."""
     if not raw_policy:
         return []
     if isinstance(raw_policy, str):
@@ -112,6 +155,7 @@ def _diff_iam_policy(rc: Dict[str, Any]) -> Optional[PlannedChange]:
             change_kind="resource_deleted" if actions == ["delete"] else "iam_action_removed",
             terraform_actions=actions,
             target_name=target_name,
+            cloud_provider="aws",
             target_account=target_account,
             removed_actions=removed_actions,
             retained_actions=retained_actions,
@@ -126,6 +170,7 @@ def _diff_iam_policy(rc: Dict[str, Any]) -> Optional[PlannedChange]:
             change_kind="iam_resource_narrowed",
             terraform_actions=actions,
             target_name=target_name,
+            cloud_provider="aws",
             target_account=target_account,
             removed_actions=sorted(before_actions),
             retained_actions=retained_actions,
@@ -176,6 +221,7 @@ def _diff_security_group(rc: Dict[str, Any]) -> List[PlannedChange]:
                     change_kind="sg_ingress_removed",
                     terraform_actions=actions,
                     target_name=sg_id,
+                    cloud_provider="aws",
                     target_account=target_account,
                     removed_cidrs=removed_cidrs,
                     from_port=from_p,
@@ -186,7 +232,6 @@ def _diff_security_group(rc: Dict[str, Any]) -> List[PlannedChange]:
             )
         return findings
 
-    # Inline aws_security_group ingress blocks
     before_rules = before.get("ingress") or []
     after_rules = after.get("ingress") or []
 
@@ -213,6 +258,7 @@ def _diff_security_group(rc: Dict[str, Any]) -> List[PlannedChange]:
                     change_kind="sg_ingress_removed",
                     terraform_actions=actions,
                     target_name=target_name,
+                    cloud_provider="aws",
                     target_account=target_account,
                     removed_cidrs=removed_cidrs,
                     from_port=from_p,
@@ -225,11 +271,219 @@ def _diff_security_group(rc: Dict[str, Any]) -> List[PlannedChange]:
     return findings
 
 
+# ---------------------------------------------------------------------------
+# Google Cloud (GCP) Terraform Parsers
+# ---------------------------------------------------------------------------
+
+def _gcp_target_resource(before: Dict[str, Any], after: Dict[str, Any], fallback: str) -> Tuple[str, List[str]]:
+    obj = before or after or {}
+    for key in ("bucket", "secret_id", "crypto_key_id", "dataset_id", "topic", "subscription", "service_account_id", "project", "folder", "org_id"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip(), [val.strip()]
+    return fallback, []
+
+
+def _diff_gcp_iam_member(rc: Dict[str, Any]) -> Optional[PlannedChange]:
+    change = rc.get("change", {})
+    actions = change.get("actions", [])
+    before = change.get("before") or {}
+    after = change.get("after") or {}
+
+    if actions == ["create"] or actions == ["no-op"] or actions == ["read"]:
+        return None
+
+    before_member = str(before.get("member") or "").strip()
+    after_member = str(after.get("member") or "").strip()
+    before_role = str(before.get("role") or "").strip()
+    after_role = str(after.get("role") or "").strip()
+
+    if not before_member or not before_role:
+        return None
+
+    # Risky if deleted, or member changed, or role changed/replaced
+    removed = (
+        "delete" in actions
+        or (before_member != after_member)
+        or (before_role != after_role)
+    )
+    if not removed:
+        return None
+
+    target_name, affected = _gcp_target_resource(before, after, rc.get("address", "gcp-iam"))
+    target_project = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    return PlannedChange(
+        address=rc.get("address", target_name),
+        resource_type=rc.get("type", "google_project_iam_member"),
+        change_kind="gcp_iam_member_removed",
+        terraform_actions=actions,
+        target_name=target_name,
+        cloud_provider="gcp",
+        target_account=target_project,
+        removed_members=[before_member],
+        role=before_role,
+        affected_resources=affected,
+        raw_summary=f"Revokes {before_role} from {before_member} on {target_name}",
+    )
+
+
+def _diff_gcp_iam_binding(rc: Dict[str, Any]) -> Optional[PlannedChange]:
+    change = rc.get("change", {})
+    actions = change.get("actions", [])
+    before = change.get("before") or {}
+    after = change.get("after") or {}
+
+    if actions == ["create"] or actions == ["no-op"] or actions == ["read"]:
+        return None
+
+    before_members = set(_as_list(before.get("members")))
+    after_members = set(_as_list(after.get("members")))
+    before_role = str(before.get("role") or "").strip()
+    after_role = str(after.get("role") or "").strip()
+
+    if "delete" in actions or (before_role and after_role and before_role != after_role):
+        removed_members = sorted(before_members)
+    else:
+        removed_members = sorted(before_members - after_members)
+
+    if not removed_members:
+        return None
+
+    target_name, affected = _gcp_target_resource(before, after, rc.get("address", "gcp-iam-binding"))
+    target_project = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    return PlannedChange(
+        address=rc.get("address", target_name),
+        resource_type=rc.get("type", "google_project_iam_binding"),
+        change_kind="gcp_iam_member_removed",
+        terraform_actions=actions,
+        target_name=target_name,
+        cloud_provider="gcp",
+        target_account=target_project,
+        removed_members=removed_members,
+        role=before_role,
+        affected_resources=affected,
+        raw_summary=f"Removes {len(removed_members)} member(s) from {before_role} on {target_name}: {', '.join(removed_members)}",
+    )
+
+
+def _diff_gcp_custom_role(rc: Dict[str, Any]) -> Optional[PlannedChange]:
+    change = rc.get("change", {})
+    actions = change.get("actions", [])
+    before = change.get("before") or {}
+    after = change.get("after") or {}
+
+    if actions == ["create"] or actions == ["no-op"] or actions == ["read"]:
+        return None
+
+    before_perms = set(_as_list(before.get("permissions")))
+    after_perms = set(_as_list(after.get("permissions")))
+    removed_perms = sorted(before_perms - after_perms)
+    retained_perms = sorted(before_perms & after_perms)
+
+    if not removed_perms:
+        return None
+
+    role_id = str(before.get("role_id") or before.get("name") or rc.get("address", "gcp-custom-role"))
+    target_project = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    return PlannedChange(
+        address=rc.get("address", role_id),
+        resource_type=rc.get("type", "google_project_iam_custom_role"),
+        change_kind="gcp_iam_permission_removed",
+        terraform_actions=actions,
+        target_name=role_id,
+        cloud_provider="gcp",
+        target_account=target_project,
+        removed_actions=removed_perms,
+        retained_actions=retained_perms,
+        role=str(before.get("name") or role_id),
+        raw_summary=f"Removes {len(removed_perms)} GCP permission(s) from custom role {role_id}: {', '.join(removed_perms)}",
+    )
+
+
+def _parse_gcp_port_spec(port_spec: str) -> Tuple[Optional[int], Optional[int]]:
+    s = str(port_spec).strip()
+    if not s:
+        return None, None
+    if "-" in s:
+        parts = s.split("-", 1)
+        try:
+            return int(parts[0]), int(parts[1])
+        except ValueError:
+            return None, None
+    try:
+        p = int(s)
+        return p, p
+    except ValueError:
+        return None, None
+
+
+def _diff_gcp_firewall(rc: Dict[str, Any]) -> List[PlannedChange]:
+    change = rc.get("change", {})
+    actions = change.get("actions", [])
+    before = change.get("before") or {}
+    after = change.get("after") or {}
+
+    if actions == ["create"] or actions == ["no-op"] or actions == ["read"]:
+        return []
+
+    direction = str(before.get("direction") or "INGRESS").upper()
+    if direction != "INGRESS":
+        return []
+
+    before_allows = before.get("allow") or []
+    if not before_allows:
+        return []
+
+    fw_name = str(before.get("name") or rc.get("address", "gcp-firewall"))
+    target_project = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    before_cidrs = set(_as_list(before.get("source_ranges")))
+    after_cidrs = set(_as_list(after.get("source_ranges"))) if "delete" not in actions else set()
+    removed_cidrs = sorted(before_cidrs - after_cidrs)
+
+    # Also catch disabling an active allow firewall (`disabled: false -> true`)
+    was_disabled = bool(before.get("disabled", False))
+    now_disabled = bool(after.get("disabled", False)) if "delete" not in actions else True
+    if not removed_cidrs and (not was_disabled and now_disabled):
+        removed_cidrs = sorted(before_cidrs)
+
+    findings: List[PlannedChange] = []
+    if removed_cidrs:
+        for allow_rule in before_allows:
+            if not isinstance(allow_rule, dict):
+                continue
+            proto = str(allow_rule.get("protocol", "tcp")).lower()
+            ports = _as_list(allow_rule.get("ports")) or [""]
+            for port_spec in ports:
+                from_p, to_p = _parse_gcp_port_spec(port_spec)
+                port_txt = f"{proto.upper()}:{port_spec}" if port_spec else proto.upper()
+                findings.append(
+                    PlannedChange(
+                        address=rc.get("address", fw_name),
+                        resource_type="google_compute_firewall",
+                        change_kind="gcp_firewall_ingress_removed",
+                        terraform_actions=actions,
+                        target_name=fw_name,
+                        cloud_provider="gcp",
+                        target_account=target_project,
+                        removed_cidrs=removed_cidrs,
+                        from_port=from_p,
+                        to_port=to_p,
+                        protocol=proto,
+                        raw_summary=f"Removes GCP firewall ingress {port_txt} for {', '.join(removed_cidrs)}",
+                    )
+                )
+    return findings
+
+
 def parse_terraform_plan(plan_data: Dict[str, Any]) -> Tuple[List[PlannedChange], List[str], int, str]:
-    """Parse a Terraform plan JSON dict.
+    """Parse an AWS or GCP Terraform plan JSON dict.
 
     Returns:
-        (risky_changes, safe_summaries, total_resource_changes, detected_account_id)
+        (risky_changes, safe_summaries, total_resource_changes, detected_account_or_project)
     """
     resource_changes = plan_data.get("resource_changes") or []
     risky_changes: List[PlannedChange] = []
@@ -251,21 +505,48 @@ def parse_terraform_plan(plan_data: Dict[str, Any]) -> Tuple[List[PlannedChange]
             after = (rc.get("change") or {}).get("after") or {}
             detected_account = _extract_account_from_obj(before) or _extract_account_from_obj(after)
 
+        # AWS handlers
         if rc_type in IAM_POLICY_TYPES:
             diff = _diff_iam_policy(rc)
             if diff:
                 risky_changes.append(diff)
             else:
-                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive IAM change)")
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive AWS IAM change)")
         elif rc_type in ("aws_security_group", "aws_security_group_rule"):
             sg_diffs = _diff_security_group(rc)
             if sg_diffs:
                 risky_changes.extend(sg_diffs)
             else:
-                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive SG change)")
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive AWS SG change)")
+        # GCP handlers
+        elif rc_type in GCP_IAM_MEMBER_TYPES:
+            diff = _diff_gcp_iam_member(rc)
+            if diff:
+                risky_changes.append(diff)
+            else:
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive GCP IAM member)")
+        elif rc_type in GCP_IAM_BINDING_TYPES:
+            diff = _diff_gcp_iam_binding(rc)
+            if diff:
+                risky_changes.append(diff)
+            else:
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive GCP IAM binding)")
+        elif rc_type in GCP_CUSTOM_ROLE_TYPES:
+            diff = _diff_gcp_custom_role(rc)
+            if diff:
+                risky_changes.append(diff)
+            else:
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive GCP custom role)")
+        elif rc_type == "google_compute_firewall":
+            fw_diffs = _diff_gcp_firewall(rc)
+            if fw_diffs:
+                risky_changes.extend(fw_diffs)
+            else:
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive GCP firewall change)")
         elif "delete" in actions:
             before = (rc.get("change") or {}).get("before") or {}
             name = str(before.get("name") or before.get("id") or rc_addr)
+            provider = "gcp" if rc_type.startswith("google_") else "aws"
             risky_changes.append(
                 PlannedChange(
                     address=rc_addr,
@@ -273,6 +554,7 @@ def parse_terraform_plan(plan_data: Dict[str, Any]) -> Tuple[List[PlannedChange]
                     change_kind="resource_deleted",
                     terraform_actions=actions,
                     target_name=name,
+                    cloud_provider=provider,
                     target_account=_extract_account_from_obj(before),
                     raw_summary=f"Destroys {rc_type} ({name})",
                 )
