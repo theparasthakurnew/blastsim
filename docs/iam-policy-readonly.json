@@ -2,10 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "BlastSimReadOnlyCloudTrail",
+      "Sid": "BlastSimReadOnlyCloudTrailAndLake",
       "Effect": "Allow",
       "Action": [
-        "cloudtrail:LookupEvents"
+        "cloudtrail:LookupEvents",
+        "cloudtrail:StartQuery",
+        "cloudtrail:DescribeQuery",
+        "cloudtrail:GetQueryResults"
       ],
       "Resource": "*"
     },

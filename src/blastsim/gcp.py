@@ -1,4 +1,4 @@
-"""Google Cloud (GCP) Cloud Audit Logs & VPC Flow Logs telemetry verifier."""
+"""Google Cloud (GCP) Cloud Audit Logs, BigQuery Audit Log Sink, & VPC Flow Logs telemetry verifier."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ from .cloudtrail import _infer_tier
 from .models import PlannedChange, RuntimeCaller
 
 GCP_SA_PROJECT_RE = re.compile(r"@([a-z][a-z0-9-]{4,29})\.iam\.gserviceaccount\.com$", re.IGNORECASE)
+SAFE_BQ_TABLE_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
+SAFE_EMAIL_RE = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+$")
 
-# Maps common predefined GCP IAM roles to Cloud Audit Log permission / method patterns
 GCP_ROLE_PERMISSION_PATTERNS: Dict[str, List[str]] = {
     "roles/storage.objectviewer": ["storage.objects.get*", "storage.objects.list*"],
     "roles/storage.objectcreator": ["storage.objects.create*"],
@@ -37,7 +38,6 @@ GCP_ROLE_PERMISSION_PATTERNS: Dict[str, List[str]] = {
 
 
 def _strip_member_prefix(member: str) -> str:
-    """Convert 'serviceAccount:foo@proj.iam.gserviceaccount.com' -> 'foo@proj.iam.gserviceaccount.com'."""
     if ":" in member:
         return member.split(":", 1)[1].strip()
     return member.strip()
@@ -90,7 +90,6 @@ def _extract_audit_permissions(payload: Dict[str, Any]) -> List[str]:
 def _role_matches_permissions(role: str, observed_perms: List[str]) -> bool:
     patterns = GCP_ROLE_PERMISSION_PATTERNS.get(role.lower())
     if not patterns:
-        # Unknown/custom role: match if any non-empty audit activity occurred for that member
         return bool(observed_perms)
     for obs in observed_perms:
         obs_l = obs.lower()
@@ -110,6 +109,105 @@ def _resource_matches_gcp(affected: List[str], resource_name: str) -> bool:
         if target.lower() in rn:
             return True
     return False
+
+
+def build_gcp_bigquery_sql(
+    table_fqn: str,
+    changes: Iterable[PlannedChange],
+    lookback_days: int = 30,
+    limit: int = 500,
+) -> str:
+    """Build a Standard SQL query for a GCP Cloud Logging -> BigQuery Audit Log sink table.
+
+    Supports both Admin Activity and high-volume Data Access audit logs (`cloudaudit_googleapis_com_data_access`).
+    """
+    tbl = table_fqn.strip().strip("`")
+    if not SAFE_BQ_TABLE_RE.match(tbl) or tbl.count(".") < 2:
+        raise ValueError(
+            f"Invalid BigQuery table '{table_fqn}'. Expected format: project.dataset.table"
+        )
+
+    changes_list = list(changes)
+    # If all changes only target specific removed members (no authoritative create/custom role), narrow by principalEmail
+    can_filter_emails = bool(changes_list) and all(
+        ch.change_kind == "gcp_iam_member_removed" and ch.removed_members for ch in changes_list
+    )
+    where_parts = [
+        f"timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {int(lookback_days)} DAY)",
+        "COALESCE(protopayload_auditlog.status.code, 0) = 0",
+        "protopayload_auditlog.authenticationInfo.principalEmail IS NOT NULL",
+    ]
+    if can_filter_emails:
+        emails = sorted(
+            {
+                _strip_member_prefix(m)
+                for ch in changes_list
+                for m in ch.removed_members
+                if SAFE_EMAIL_RE.match(_strip_member_prefix(m))
+            }
+        )
+        if emails:
+            quoted = ", ".join(f"'{e}'" for e in emails)
+            where_parts.append(f"protopayload_auditlog.authenticationInfo.principalEmail IN ({quoted})")
+
+    where_sql = " AND ".join(where_parts)
+    return (
+        "SELECT "
+        "protopayload_auditlog.serviceName AS service_name, "
+        "protopayload_auditlog.methodName AS method_name, "
+        "protopayload_auditlog.resourceName AS resource_name, "
+        "protopayload_auditlog.authenticationInfo.principalEmail AS principal_email, "
+        "COUNT(*) AS call_count, "
+        "MAX(timestamp) AS last_seen "
+        f"FROM `{tbl}` "
+        f"WHERE {where_sql} "
+        "GROUP BY 1, 2, 3, 4 "
+        "ORDER BY call_count DESC "
+        f"LIMIT {int(limit)}"
+    )
+
+
+def fetch_gcp_bigquery_audit_logs(
+    table_fqn: str,
+    changes: Iterable[PlannedChange],
+    lookback_days: int = 30,
+    project_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Query a BigQuery Cloud Audit Log sink table (handles high-volume Data Access logs)."""
+    try:
+        from google.cloud import bigquery  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "GCP BigQuery Audit Log mode requires 'google-cloud-bigquery'. "
+            "Install it with: pip install 'blastsim[gcp]'"
+        ) from exc
+
+    sql = build_gcp_bigquery_sql(table_fqn, changes, lookback_days=lookback_days)
+    client = bigquery.Client(project=project_id) if project_id else bigquery.Client()
+    rows = client.query(sql).result()
+
+    records: List[Dict[str, Any]] = []
+    for row in rows:
+        last_seen = row["last_seen"]
+        ts_str = last_seen.isoformat() if hasattr(last_seen, "isoformat") else str(last_seen or "recent")
+        records.append(
+            {
+                "timestamp": ts_str,
+                "callCount": int(row["call_count"] or 1),
+                "protoPayload": {
+                    "serviceName": str(row["service_name"] or ""),
+                    "methodName": str(row["method_name"] or ""),
+                    "resourceName": str(row["resource_name"] or ""),
+                    "authenticationInfo": {
+                        "principalEmail": str(row["principal_email"] or ""),
+                    },
+                    "authorizationInfo": [
+                        {"permission": str(row["method_name"] or ""), "granted": True}
+                    ],
+                },
+            }
+        )
+    return records
 
 
 def fetch_live_gcp_audit_logs(
@@ -235,12 +333,11 @@ def match_gcp_runtime_callers(
                 )
             continue
 
-        # Branch B: GCP IAM member/binding revocation or custom role permission removal
+        # Branch B: GCP IAM member/binding revocation, authoritative policy wipe, or custom role permission removal
         payload = rec.get("protoPayload") or {}
         if not isinstance(payload, dict) or not payload:
             continue
 
-        # Skip failed/denied audit log entries
         status_obj = payload.get("status") or {}
         if isinstance(status_obj, dict) and status_obj.get("code", 0) not in (0, None):
             continue
@@ -260,15 +357,24 @@ def match_gcp_runtime_callers(
         last_seen = str(rec.get("timestamp") or "recent")
         is_cross = bool(effective_target_proj and caller_proj != "unknown" and caller_proj != effective_target_proj)
 
-        if change.change_kind == "gcp_iam_member_removed":
-            removed_emails = {_strip_member_prefix(m).lower(): m for m in change.removed_members}
-            matched_member = removed_emails.get(principal_email.lower())
-            if not matched_member:
-                continue
-            if not _resource_matches_gcp(change.affected_resources, resource_name):
-                continue
-            if change.role and not _role_matches_permissions(change.role, observed_perms):
-                continue
+        if change.change_kind in ("gcp_iam_member_removed", "gcp_authoritative_iam_wipe"):
+            if change.change_kind == "gcp_authoritative_iam_wipe" and not change.removed_members:
+                # Brand-new authoritative `create`: ANY active caller NOT listed in retained_actions will be wiped!
+                listed_emails = {_strip_member_prefix(m).lower() for m in change.retained_actions}
+                if principal_email.lower() in listed_emails:
+                    continue
+                if not _resource_matches_gcp(change.affected_resources, resource_name):
+                    continue
+                matched_member = f"serviceAccount:{principal_email}"
+            else:
+                removed_emails = {_strip_member_prefix(m).lower(): m for m in change.removed_members}
+                matched_member = removed_emails.get(principal_email.lower())
+                if not matched_member:
+                    continue
+                if not _resource_matches_gcp(change.affected_resources, resource_name):
+                    continue
+                if change.role and not _role_matches_permissions(change.role, observed_perms):
+                    continue
 
             matched_items.add(matched_member)
             primary_perm = observed_perms[0]

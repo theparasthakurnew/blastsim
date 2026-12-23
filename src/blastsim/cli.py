@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import __version__
-from .cloudtrail import fetch_live_cloudtrail_events, load_events_from_file
+from .cloudtrail import (
+    fetch_cloudtrail_lake_events,
+    fetch_live_cloudtrail_events,
+    load_events_from_file,
+)
 from .formatters import format_html, format_markdown, format_terminal
-from .gcp import fetch_live_gcp_audit_logs
+from .gcp import fetch_gcp_bigquery_audit_logs, fetch_live_gcp_audit_logs
 from .parser import load_terraform_plan
 from .scorer import run_simulation
 
@@ -20,10 +24,64 @@ def _bundled_data_dir() -> Path:
     return Path(__file__).resolve().parent / "data"
 
 
+def _render_init_workflow(cloud: str, fail_threshold: int) -> str:
+    provider_line = "auto" if cloud == "all" else cloud
+    extra_inputs = ""
+    if cloud in ("aws", "all"):
+        extra_inputs += (
+            "          # Optional: Use CloudTrail Lake for S3/DynamoDB Data Events & AWS Organizations\n"
+            "          # cloudtrail_lake_id: ${{ vars.CLOUDTRAIL_LAKE_EDS_ID }}\n"
+        )
+    if cloud in ("gcp", "all"):
+        extra_inputs += (
+            "          # Optional: Set GCP project or BigQuery Audit Log sink table for Data Access logs\n"
+            "          # gcp_project: ${{ vars.GCP_PROJECT_ID }}\n"
+            "          # gcp_bq_table: ${{ vars.GCP_AUDIT_BQ_TABLE }}\n"
+        )
+
+    return f"""name: BlastSim Cloud Change Check
+
+on:
+  pull_request:
+    paths:
+      - "**/*.tf"
+      - "**/*.tfvars"
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+jobs:
+  blastsim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Configure your read-only cloud credentials (AWS OIDC or GCP Workload Identity)
+      # See docs/iam-policy-readonly.json and docs/gcp-role-readonly.yaml
+
+      - name: Generate Terraform JSON Plan
+        run: |
+          terraform init -input=false
+          terraform plan -no-color -out=tfplan
+          terraform show -json tfplan > tfplan.json
+
+      - name: Run BlastSim Flight Simulator
+        uses: theparasthakurnew/blastsim@v1
+        with:
+          plan_path: tfplan.json
+          provider: "{provider_line}"
+          live_aws: "true"
+          lookback_days: "30"
+          fail_threshold: "{fail_threshold}"
+{extra_inputs}"""
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="blastsim",
-        description="BlastSim — Multi-Cloud Change Flight Simulator (AWS & GCP Terraform IAM/firewall blast-radius checker against live telemetry).",
+        description="BlastSim — Multi-Cloud Change Flight Simulator (AWS & GCP Terraform IAM, resource policy & firewall blast-radius checker).",
     )
     parser.add_argument("--version", action="version", version=f"blastsim {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -44,10 +102,25 @@ def _build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--fail-threshold", type=int, default=50, help="Exit with code 2 when overall score >= threshold (default: 50).")
     demo.add_argument("--no-fail", action="store_true", help="Always exit 0 even when score exceeds fail-threshold.")
 
+    # `blastsim init`
+    init_cmd = sub.add_parser(
+        "init",
+        help="Scaffold a ready-to-commit `.github/workflows/blastsim.yml` GitHub Action workflow in the current Terraform repo.",
+    )
+    init_cmd.add_argument("--cloud", choices=["aws", "gcp", "all"], default="all", help="Target cloud provider(s) (default: all).")
+    init_cmd.add_argument(
+        "--output",
+        type=Path,
+        default=Path(".github/workflows/blastsim.yml"),
+        help="Destination workflow YAML path (default: .github/workflows/blastsim.yml).",
+    )
+    init_cmd.add_argument("--fail-threshold", type=int, default=50, help="CI merge gate score threshold (default: 50).")
+    init_cmd.add_argument("--force", action="store_true", help="Overwrite existing workflow file if present.")
+
     # `blastsim check`
     chk = sub.add_parser(
         "check",
-        help="Simulate blast radius of a `terraform show -json tfplan` file against live AWS CloudTrail / GCP Cloud Audit Logs or local telemetry JSON.",
+        help="Simulate blast radius of a `terraform show -json tfplan` file against live AWS CloudTrail / CloudTrail Lake / GCP Audit Logs / BigQuery or local JSON.",
     )
     chk.add_argument("--plan", type=Path, required=True, help="Path to Terraform JSON plan (`terraform show -json tfplan > tfplan.json`).")
     chk.add_argument(
@@ -58,10 +131,22 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     chk.add_argument("--events", type=Path, default=None, help="Path to offline CloudTrail / GCP Cloud Audit Logs / VPC Flow Log JSON records.")
     chk.add_argument("--live", action="store_true", help="Query live read-only AWS CloudTrail and/or GCP Cloud Audit Logs.")
+    chk.add_argument(
+        "--cloudtrail-lake",
+        type=str,
+        default=None,
+        help="AWS CloudTrail Lake Event Data Store ID (queries both Management + S3/DynamoDB/Lambda Data Events across Organizations).",
+    )
+    chk.add_argument(
+        "--gcp-bq-table",
+        type=str,
+        default=None,
+        help="GCP BigQuery Cloud Audit Log sink table (format: project.dataset.table) for high-volume Data Access logs.",
+    )
     chk.add_argument("--days", type=int, default=30, help="Telemetry lookback window in days (default: 30).")
-    chk.add_argument("--region", type=str, default=None, help="AWS region for live CloudTrail lookup.")
+    chk.add_argument("--region", type=str, default=None, help="AWS region for live CloudTrail / CloudTrail Lake lookup.")
     chk.add_argument("--profile", type=str, default=None, help="AWS named profile for live CloudTrail lookup.")
-    chk.add_argument("--gcp-project", type=str, default=None, help="GCP project ID for live Cloud Audit Logs lookup.")
+    chk.add_argument("--gcp-project", type=str, default=None, help="GCP project ID for live Cloud Audit Logs / BigQuery lookup.")
     chk.add_argument("--account-id", type=str, default="", help="Override target AWS account ID or GCP project ID for cross-boundary detection.")
     chk.add_argument("--format", choices=["terminal", "markdown", "json"], default="terminal")
     chk.add_argument("--output", type=Path, default=None, help="Optional file path to write formatted report output.")
@@ -95,6 +180,17 @@ def _emit_report(report, fmt: str, output_path: Optional[Path], html_path: Optio
 def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "init":
+        dest: Path = args.output
+        if dest.exists() and not args.force:
+            print(f"File '{dest}' already exists. Pass --force to overwrite.", file=sys.stderr)
+            return 1
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(_render_init_workflow(args.cloud, args.fail_threshold), encoding="utf-8")
+        print(f"Created BlastSim GitHub Action workflow: {dest}")
+        print("Next: configure read-only AWS/GCP OIDC credentials and open a Terraform PR.")
+        return 0
 
     if args.command == "demo":
         data_dir = _bundled_data_dir()
@@ -145,8 +241,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Error reading Terraform plan: {exc}", file=sys.stderr)
             return 1
 
-        if args.live and args.events:
-            print("Error: Specify either --live or --events, not both.", file=sys.stderr)
+        use_live_backend = bool(args.live or args.cloudtrail_lake or args.gcp_bq_table)
+        if use_live_backend and args.events:
+            print("Error: Specify either live telemetry (--live/--cloudtrail-lake/--gcp-bq-table) or --events, not both.", file=sys.stderr)
             return 1
 
         detected_providers = {ch.cloud_provider for ch in risky}
@@ -156,10 +253,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             active_providers = {args.provider}
 
         records: List[Dict[str, Any]] = []
-        if args.live:
+        if use_live_backend:
             sources: List[str] = []
             try:
-                if "aws" in active_providers:
+                if args.cloudtrail_lake:
+                    aws_changes = [ch for ch in risky if ch.cloud_provider == "aws"]
+                    records.extend(
+                        fetch_cloudtrail_lake_events(
+                            args.cloudtrail_lake,
+                            aws_changes or risky,
+                            lookback_days=args.days,
+                            region=args.region,
+                            profile=args.profile,
+                        )
+                    )
+                    sources.append(f"aws-cloudtrail-lake ({args.cloudtrail_lake})")
+                elif args.live and "aws" in active_providers:
                     aws_changes = [ch for ch in risky if ch.cloud_provider == "aws"]
                     records.extend(
                         fetch_live_cloudtrail_events(
@@ -170,7 +279,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                         )
                     )
                     sources.append(f"aws-cloudtrail-live ({args.region or 'default-region'})")
-                if "gcp" in active_providers:
+
+                if args.gcp_bq_table:
+                    gcp_changes = [ch for ch in risky if ch.cloud_provider == "gcp"]
+                    records.extend(
+                        fetch_gcp_bigquery_audit_logs(
+                            args.gcp_bq_table,
+                            gcp_changes or risky,
+                            lookback_days=args.days,
+                            project_id=args.gcp_project or args.account_id or None,
+                        )
+                    )
+                    sources.append(f"gcp-bigquery-audit ({args.gcp_bq_table})")
+                elif args.live and "gcp" in active_providers:
                     gcp_changes = [ch for ch in risky if ch.cloud_provider == "gcp"]
                     records.extend(
                         fetch_live_gcp_audit_logs(
@@ -180,7 +301,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         )
                     )
                     sources.append(f"gcp-audit-logs-live ({args.gcp_project or detected_acct or 'default-project'})")
-                telemetry_source = " + ".join(sources)
+
+                telemetry_source = " + ".join(sources) or "live-empty"
             except Exception as exc:
                 print(f"Error querying live cloud telemetry: {exc}", file=sys.stderr)
                 return 1
@@ -192,7 +314,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"Error reading telemetry events file: {exc}", file=sys.stderr)
                 return 1
         else:
-            telemetry_source = "static-plan-only (pass --live or --events for runtime verification)"
+            telemetry_source = "static-plan-only (pass --live, --cloudtrail-lake, --gcp-bq-table, or --events)"
 
         target_id = args.account_id or args.gcp_project or detected_acct
         report = run_simulation(

@@ -40,8 +40,10 @@ def evaluate_change(
 
     if change.change_kind in ("sg_ingress_removed", "gcp_firewall_ingress_removed"):
         candidates = change.removed_cidrs
-    elif change.change_kind == "gcp_iam_member_removed":
+    elif change.change_kind in ("gcp_iam_member_removed", "gcp_authoritative_iam_wipe"):
         candidates = change.removed_members
+    elif change.change_kind == "aws_iam_trust_removed" and change.removed_principals:
+        candidates = change.removed_principals
     else:
         candidates = change.removed_actions
 
@@ -55,14 +57,27 @@ def evaluate_change(
     rationale: List[str] = []
     score = 0
 
+    # Special baseline for brand-new authoritative GCP `google_*_iam_policy` creation (notorious full-overwrite trap)
+    is_new_auth_wipe = change.change_kind == "gcp_authoritative_iam_wipe" and change.terraform_actions == ["create"]
+
     if not callers:
-        if change.change_kind == "resource_deleted":
+        if is_new_auth_wipe:
+            score = 78
+            rationale.append(
+                "Authoritative GCP IAM policy creation (+78): replaces ALL pre-existing IAM bindings "
+                "on the target resource not explicitly listed in policy_data."
+            )
+        elif change.change_kind == "resource_deleted":
             score = 25
             rationale.append("Destructive resource deletion (+25), though 0 active runtime calls matched.")
         else:
             score = 10
             rationale.append("0 live callers observed in lookback window (+10 baseline config-change risk).")
     else:
+        if is_new_auth_wipe:
+            score += 25
+            rationale.append("Authoritative GCP IAM policy wipe (+25) with active unlisted callers detected.")
+
         if total_calls >= 10000:
             score += 62
             rationale.append(f"High production call volume: {total_calls:,} live calls observed (+62).")
@@ -95,7 +110,14 @@ def evaluate_change(
     score = min(100, score)
     severity = score_to_severity(score)
 
-    if not callers:
+    if is_new_auth_wipe:
+        unlisted = ", ".join(c.principal for c in callers[:3])
+        extra_msg = f" Active unlisted caller(s) at immediate wipe risk: {unlisted}." if callers else ""
+        recommendation = (
+            f"Replace authoritative {change.resource_type} with additive "
+            f"{change.resource_type.replace('_policy', '_member')} (or _binding) to avoid wiping other teams' IAM access.{extra_msg}"
+        )
+    elif not callers:
         recommendation = (
             f"Safe to apply: 0 live callers matched {', '.join(candidates) or change.target_name} "
             "during the telemetry window."
@@ -109,7 +131,12 @@ def evaluate_change(
             f"Do NOT drop {', '.join(unsafe_removals)}{port_txt}. "
             f"Instead, narrow the {rule_kind} to verified active hosts ({ip_hint}) to satisfy least-privilege safely."
         )
-    elif change.change_kind == "gcp_iam_member_removed":
+    elif change.change_kind == "aws_iam_trust_removed":
+        recommendation = (
+            f"KEEP trust relationship for active sts:AssumeRole caller(s) ({', '.join(c.principal for c in callers[:3])}) "
+            f"on role {change.target_name} — revoking {', '.join(unsafe_removals)} will break cross-account AssumeRole immediately."
+        )
+    elif change.change_kind in ("gcp_iam_member_removed", "gcp_authoritative_iam_wipe"):
         parts: List[str] = []
         if safe_removals:
             parts.append(f"Safe to revoke {', '.join(safe_removals)} (0 Cloud Audit Log calls observed).")

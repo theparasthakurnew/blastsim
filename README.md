@@ -61,19 +61,31 @@ terraform plan -out=tfplan
 terraform show -json tfplan > tfplan.json
 ```
 
-### 2. Run BlastSim against Live AWS CloudTrail or GCP Cloud Audit Logs (Read-Only)
+### 2. Run BlastSim against Live AWS CloudTrail / CloudTrail Lake or GCP Cloud Audit Logs / BigQuery (Read-Only)
 ```bash
-# AWS
+# AWS (Management events via LookupEvents)
 pip install "blastsim[aws]"
 blastsim check --plan tfplan.json --live --days 30
 
-# Google Cloud (GCP)
+# AWS Enterprise (Management + S3/DynamoDB/Lambda Data Events across AWS Organizations via CloudTrail Lake)
+blastsim check --plan tfplan.json --cloudtrail-lake <event-data-store-id> --days 30
+
+# Google Cloud (Cloud Audit Logs via Cloud Logging)
 pip install "blastsim[gcp]"
 blastsim check --plan tfplan.json --live --gcp-project prod-shared-01 --days 30
+
+# Google Cloud Enterprise (High-volume Data Access logs via BigQuery Audit Sink)
+blastsim check --plan tfplan.json --gcp-bq-table my-audit-proj.audit_logs.cloudaudit_googleapis_com_data_access --days 30
 
 # Multi-cloud (auto-detects AWS + GCP resources from your plan)
 pip install "blastsim[all]"
 blastsim check --plan tfplan.json --live --days 30
+```
+
+### 3. One-Command CI Setup (`blastsim init`)
+Scaffold `.github/workflows/blastsim.yml` directly inside any Terraform repo:
+```bash
+blastsim init --cloud all
 ```
 
 ### 3. Or run offline against exported CloudTrail / VPC Flow Log JSON
@@ -147,14 +159,11 @@ Every finding includes a full point-by-point breakdown:
 
 ## Roadmap
 
-- [x] Terraform JSON Plan parser (`aws_iam_policy`, inline role policies, `aws_security_group`, `aws_security_group_rule`)
-- [x] Live AWS CloudTrail `LookupEvents` + wildcard IAM action matching
-- [x] CIDR subnet matching for Security Group ingress removals
+- [x] Terraform JSON Plan parser (AWS IAM, S3/KMS/SQS/SNS resource policies, IAM role trust policies, Security Groups)
+- [x] Google Cloud (GCP) IAM bindings, members, custom roles, VPC firewalls, & **Authoritative `google_*_iam_policy` Wipe Detector**
+- [x] Enterprise Data-Event Backends: **AWS CloudTrail Lake SQL** (`--cloudtrail-lake`) & **GCP BigQuery Audit Log Sink** (`--gcp-bq-table`)
+- [x] One-command GitHub Actions scaffolding (`blastsim init`)
 - [x] Terminal, GitHub PR Markdown, JSON, and self-contained HTML graph reports
-- [x] Composite GitHub Action (`action.yml`)
-- [x] Google Cloud (GCP) IAM bindings, members, custom roles, VPC firewalls & Cloud Audit Logs
-- [ ] AWS CloudTrail Lake & Athena backend for 90-day high-volume trails
-- [ ] Multi-account AWS Organizations / GCP Organization cross-boundary graph
 - [ ] Azure Activity Log & NSG support
 - [ ] ServiceNow CAB auto-approval gate
 

@@ -1,7 +1,9 @@
 title: "BlastSim Read-Only Verifier"
-description: "Least-privilege read-only role for BlastSim to verify Terraform IAM and firewall removals against Google Cloud Audit Logs."
+description: "Least-privilege read-only role for BlastSim to verify Terraform IAM, authoritative policies, and firewall removals against GCP Cloud Audit Logs and BigQuery sinks."
 stage: "GA"
 includedPermissions:
   - logging.logEntries.list
+  - bigquery.jobs.create
+  - bigquery.tables.getData
   - iam.roles.get
   - compute.firewalls.get

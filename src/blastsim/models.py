@@ -12,7 +12,7 @@ class PlannedChange:
 
     address: str
     resource_type: str
-    change_kind: str  # "iam_action_removed", "iam_resource_narrowed", "sg_ingress_removed", "gcp_iam_member_removed", "gcp_iam_permission_removed", "gcp_firewall_ingress_removed", "resource_deleted"
+    change_kind: str  # "iam_action_removed", "iam_resource_narrowed", "aws_iam_trust_removed", "sg_ingress_removed", "gcp_iam_member_removed", "gcp_iam_permission_removed", "gcp_authoritative_iam_wipe", "gcp_firewall_ingress_removed", "resource_deleted"
     terraform_actions: List[str]
     target_name: str
     cloud_provider: str = "aws"  # "aws" or "gcp"
@@ -20,6 +20,7 @@ class PlannedChange:
     removed_actions: List[str] = field(default_factory=list)
     retained_actions: List[str] = field(default_factory=list)
     removed_members: List[str] = field(default_factory=list)
+    removed_principals: List[str] = field(default_factory=list)
     role: str = ""
     affected_resources: List[str] = field(default_factory=list)
     removed_cidrs: List[str] = field(default_factory=list)

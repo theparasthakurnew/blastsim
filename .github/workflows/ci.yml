@@ -35,4 +35,6 @@ jobs:
           blastsim demo --no-fail
           blastsim demo --cloud gcp --no-fail
           blastsim demo --cloud all --format markdown --html demo-report.html --no-fail
+          blastsim init --cloud all --output /tmp/blastsim-ci-test.yml --force
           test -s demo-report.html
+          test -s /tmp/blastsim-ci-test.yml

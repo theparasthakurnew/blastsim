@@ -1,4 +1,4 @@
-"""Terraform `show -json` plan parser for AWS & Google Cloud (GCP) IAM and firewall diffs."""
+"""Terraform `show -json` plan parser for AWS & Google Cloud (GCP) IAM, resource policy, and firewall diffs."""
 
 from __future__ import annotations
 
@@ -14,6 +14,14 @@ IAM_POLICY_TYPES = {
     "aws_iam_role_policy",
     "aws_iam_group_policy",
     "aws_iam_user_policy",
+}
+
+AWS_RESOURCE_POLICY_TYPES = {
+    "aws_s3_bucket_policy",
+    "aws_kms_key",
+    "aws_kms_key_policy",
+    "aws_sqs_queue_policy",
+    "aws_sns_topic_policy",
 }
 
 GCP_IAM_MEMBER_TYPES = {
@@ -42,6 +50,16 @@ GCP_IAM_BINDING_TYPES = {
     "google_pubsub_subscription_iam_binding",
 }
 
+GCP_AUTHORITATIVE_POLICY_TYPES = {
+    "google_project_iam_policy",
+    "google_storage_bucket_iam_policy",
+    "google_folder_iam_policy",
+    "google_organization_iam_policy",
+    "google_secret_manager_secret_iam_policy",
+    "google_kms_crypto_key_iam_policy",
+    "google_service_account_iam_policy",
+}
+
 GCP_CUSTOM_ROLE_TYPES = {
     "google_project_iam_custom_role",
     "google_organization_iam_custom_role",
@@ -61,10 +79,23 @@ def _as_list(value: Any) -> List[str]:
     return []
 
 
+def _extract_principals(principal_obj: Any) -> Set[str]:
+    out: Set[str] = set()
+    if isinstance(principal_obj, str):
+        if principal_obj.strip():
+            out.add(principal_obj.strip())
+    elif isinstance(principal_obj, dict):
+        for _, val in principal_obj.items():
+            for item in _as_list(val):
+                if item.strip():
+                    out.add(item.strip())
+    return out
+
+
 def _extract_account_from_obj(obj: Optional[Dict[str, Any]]) -> str:
     if not obj:
         return ""
-    for key in ("arn", "owner_id", "policy_arn"):
+    for key in ("arn", "owner_id", "policy_arn", "queue_url", "key_id"):
         val = obj.get(key)
         if isinstance(val, str):
             if val.isdigit() and len(val) == 12:
@@ -72,7 +103,6 @@ def _extract_account_from_obj(obj: Optional[Dict[str, Any]]) -> str:
             match = ACCOUNT_ARN_RE.search(val)
             if match:
                 return match.group(1)
-    # GCP project ID extraction
     for key in ("project", "project_id"):
         val = obj.get(key)
         if isinstance(val, str) and val.strip():
@@ -86,8 +116,8 @@ def _extract_account_from_obj(obj: Optional[Dict[str, Any]]) -> str:
     return ""
 
 
-def _parse_policy_document(raw_policy: Any) -> List[Tuple[Set[str], Set[str]]]:
-    """Return list of (allow_actions, resources) tuples from an AWS IAM policy JSON doc."""
+def _parse_policy_document(raw_policy: Any) -> List[Tuple[Set[str], Set[str], Set[str]]]:
+    """Return list of (allow_actions, resources, principals) tuples from an AWS policy JSON doc."""
     if not raw_policy:
         return []
     if isinstance(raw_policy, str):
@@ -104,7 +134,7 @@ def _parse_policy_document(raw_policy: Any) -> List[Tuple[Set[str], Set[str]]]:
     if isinstance(statements, dict):
         statements = [statements]
 
-    parsed: List[Tuple[Set[str], Set[str]]] = []
+    parsed: List[Tuple[Set[str], Set[str], Set[str]]] = []
     for stmt in statements:
         if not isinstance(stmt, dict):
             continue
@@ -112,18 +142,23 @@ def _parse_policy_document(raw_policy: Any) -> List[Tuple[Set[str], Set[str]]]:
             continue
         actions = {a.strip() for a in _as_list(stmt.get("Action")) if a.strip()}
         resources = {r.strip() for r in _as_list(stmt.get("Resource")) if r.strip()}
-        if actions:
-            parsed.append((actions, resources))
+        principals = _extract_principals(stmt.get("Principal"))
+        if actions or principals:
+            parsed.append((actions, resources, principals))
     return parsed
 
 
-def _flatten_policy(statements: Iterable[Tuple[Set[str], Set[str]]]) -> Tuple[Set[str], Set[str]]:
+def _flatten_policy(
+    statements: Iterable[Tuple[Set[str], Set[str], Set[str]]]
+) -> Tuple[Set[str], Set[str], Set[str]]:
     all_actions: Set[str] = set()
     all_resources: Set[str] = set()
-    for actions, resources in statements:
+    all_principals: Set[str] = set()
+    for actions, resources, principals in statements:
         all_actions.update(actions)
         all_resources.update(resources)
-    return all_actions, all_resources
+        all_principals.update(principals)
+    return all_actions, all_resources, all_principals
 
 
 def _diff_iam_policy(rc: Dict[str, Any]) -> Optional[PlannedChange]:
@@ -138,20 +173,35 @@ def _diff_iam_policy(rc: Dict[str, Any]) -> Optional[PlannedChange]:
     before_stmts = _parse_policy_document(before.get("policy"))
     after_stmts = _parse_policy_document(after.get("policy"))
 
-    before_actions, before_resources = _flatten_policy(before_stmts)
-    after_actions, after_resources = _flatten_policy(after_stmts)
+    before_actions, before_resources, before_principals = _flatten_policy(before_stmts)
+    after_actions, after_resources, after_principals = _flatten_policy(after_stmts)
 
     removed_actions = sorted(before_actions - after_actions)
     retained_actions = sorted(before_actions & after_actions)
     removed_resources = sorted(before_resources - after_resources)
+    removed_principals = sorted(before_principals - after_principals)
 
-    target_name = str(before.get("name") or after.get("name") or rc.get("address", "unknown"))
+    rc_type = rc.get("type", "aws_iam_policy")
+    target_name = str(
+        before.get("name")
+        or before.get("bucket")
+        or before.get("key_id")
+        or before.get("queue_url")
+        or before.get("arn")
+        or after.get("name")
+        or rc.get("address", "unknown")
+    )
     target_account = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    # Infer default resource ARN for resource-based policies (e.g. aws_s3_bucket_policy)
+    inferred_resources = sorted(before_resources or after_resources)
+    if not inferred_resources and before.get("bucket"):
+        inferred_resources = [f"arn:aws:s3:::{before['bucket']}/*"]
 
     if removed_actions:
         return PlannedChange(
             address=rc.get("address", target_name),
-            resource_type=rc.get("type", "aws_iam_policy"),
+            resource_type=rc_type,
             change_kind="resource_deleted" if actions == ["delete"] else "iam_action_removed",
             terraform_actions=actions,
             target_name=target_name,
@@ -159,14 +209,31 @@ def _diff_iam_policy(rc: Dict[str, Any]) -> Optional[PlannedChange]:
             target_account=target_account,
             removed_actions=removed_actions,
             retained_actions=retained_actions,
-            affected_resources=sorted(before_resources or after_resources),
-            raw_summary=f"Removes {len(removed_actions)} IAM action(s): {', '.join(removed_actions)}",
+            removed_principals=removed_principals,
+            affected_resources=inferred_resources,
+            raw_summary=f"Removes {len(removed_actions)} IAM action(s) from {rc_type}: {', '.join(removed_actions)}",
+        )
+
+    if removed_principals:
+        return PlannedChange(
+            address=rc.get("address", target_name),
+            resource_type=rc_type,
+            change_kind="iam_action_removed",
+            terraform_actions=actions,
+            target_name=target_name,
+            cloud_provider="aws",
+            target_account=target_account,
+            removed_actions=sorted(before_actions),
+            retained_actions=retained_actions,
+            removed_principals=removed_principals,
+            affected_resources=inferred_resources,
+            raw_summary=f"Removes {len(removed_principals)} principal(s) from {rc_type}: {', '.join(removed_principals)}",
         )
 
     if removed_resources and before_actions:
         return PlannedChange(
             address=rc.get("address", target_name),
-            resource_type=rc.get("type", "aws_iam_policy"),
+            resource_type=rc_type,
             change_kind="iam_resource_narrowed",
             terraform_actions=actions,
             target_name=target_name,
@@ -179,6 +246,53 @@ def _diff_iam_policy(rc: Dict[str, Any]) -> Optional[PlannedChange]:
         )
 
     return None
+
+
+def _diff_aws_iam_role_trust(rc: Dict[str, Any]) -> Optional[PlannedChange]:
+    """Detect removed trust principals or sts:AssumeRole actions in `aws_iam_role.assume_role_policy`."""
+    change = rc.get("change", {})
+    actions = change.get("actions", [])
+    before = change.get("before") or {}
+    after = change.get("after") or {}
+
+    if actions == ["create"] or actions == ["no-op"] or actions == ["read"]:
+        return None
+
+    before_stmts = _parse_policy_document(before.get("assume_role_policy"))
+    after_stmts = _parse_policy_document(after.get("assume_role_policy"))
+    before_actions, _, before_principals = _flatten_policy(before_stmts)
+    after_actions, _, after_principals = _flatten_policy(after_stmts)
+
+    removed_principals = sorted(before_principals - after_principals)
+    removed_actions = sorted(before_actions - after_actions)
+
+    if not removed_principals and not removed_actions:
+        return None
+
+    role_name = str(before.get("name") or after.get("name") or rc.get("address", "iam-role"))
+    role_arn = str(before.get("arn") or after.get("arn") or "")
+    target_account = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    effective_actions = removed_actions or sorted(before_actions) or ["sts:AssumeRole"]
+    summary = (
+        f"Revokes trust principal(s) on IAM role {role_name}: {', '.join(removed_principals)}"
+        if removed_principals
+        else f"Removes trust action(s) on IAM role {role_name}: {', '.join(removed_actions)}"
+    )
+
+    return PlannedChange(
+        address=rc.get("address", role_name),
+        resource_type="aws_iam_role",
+        change_kind="aws_iam_trust_removed",
+        terraform_actions=actions,
+        target_name=role_name,
+        cloud_provider="aws",
+        target_account=target_account,
+        removed_actions=effective_actions,
+        removed_principals=removed_principals,
+        affected_resources=[role_arn] if role_arn else [f"*{role_name}*"],
+        raw_summary=summary,
+    )
 
 
 def _ingress_key(rule: Dict[str, Any]) -> Tuple[Optional[int], Optional[int], str]:
@@ -301,7 +415,6 @@ def _diff_gcp_iam_member(rc: Dict[str, Any]) -> Optional[PlannedChange]:
     if not before_member or not before_role:
         return None
 
-    # Risky if deleted, or member changed, or role changed/replaced
     removed = (
         "delete" in actions
         or (before_member != after_member)
@@ -366,6 +479,93 @@ def _diff_gcp_iam_binding(rc: Dict[str, Any]) -> Optional[PlannedChange]:
         affected_resources=affected,
         raw_summary=f"Removes {len(removed_members)} member(s) from {before_role} on {target_name}: {', '.join(removed_members)}",
     )
+
+
+def _parse_gcp_policy_data(raw_data: Any) -> Dict[str, Set[str]]:
+    """Parse GCP `policy_data` JSON into {role: set(members)}."""
+    if not raw_data:
+        return {}
+    if isinstance(raw_data, str):
+        try:
+            doc = json.loads(raw_data)
+        except json.JSONDecodeError:
+            return {}
+    elif isinstance(raw_data, dict):
+        doc = raw_data
+    else:
+        return {}
+    bindings: Dict[str, Set[str]] = {}
+    for b in doc.get("bindings") or []:
+        if not isinstance(b, dict):
+            continue
+        role = str(b.get("role") or "").strip()
+        members = set(_as_list(b.get("members")))
+        if role:
+            bindings.setdefault(role, set()).update(members)
+    return bindings
+
+
+def _diff_gcp_authoritative_policy(rc: Dict[str, Any]) -> List[PlannedChange]:
+    """Detect authoritative `google_*_iam_policy` overwrites (the #1 GCP Terraform IAM wipe trap)."""
+    change = rc.get("change", {})
+    actions = change.get("actions", [])
+    before = change.get("before") or {}
+    after = change.get("after") or {}
+
+    if actions == ["no-op"] or actions == ["read"]:
+        return []
+
+    rc_type = rc.get("type", "google_project_iam_policy")
+    target_name, affected = _gcp_target_resource(before, after, rc.get("address", "gcp-iam-policy"))
+    target_project = _extract_account_from_obj(before) or _extract_account_from_obj(after)
+
+    # Creating a brand-new authoritative policy wipes EVERY pre-existing IAM binding on the target!
+    if actions == ["create"]:
+        after_bindings = _parse_gcp_policy_data(after.get("policy_data"))
+        listed_members = sorted({m for ms in after_bindings.values() for m in ms})
+        return [
+            PlannedChange(
+                address=rc.get("address", target_name),
+                resource_type=rc_type,
+                change_kind="gcp_authoritative_iam_wipe",
+                terraform_actions=actions,
+                target_name=target_name,
+                cloud_provider="gcp",
+                target_account=target_project,
+                removed_members=[],
+                retained_actions=listed_members,
+                affected_resources=affected,
+                raw_summary=(
+                    f"AUTHORITATIVE OVERWRITE: Creating {rc_type} on {target_name} will wipe ALL "
+                    f"existing IAM bindings not explicitly listed in policy_data ({len(listed_members)} listed)"
+                ),
+            )
+        ]
+
+    before_bindings = _parse_gcp_policy_data(before.get("policy_data"))
+    after_bindings = _parse_gcp_policy_data(after.get("policy_data")) if "delete" not in actions else {}
+
+    findings: List[PlannedChange] = []
+    for role, b_members in sorted(before_bindings.items()):
+        a_members = after_bindings.get(role, set())
+        removed = sorted(b_members - a_members)
+        if removed:
+            findings.append(
+                PlannedChange(
+                    address=rc.get("address", target_name),
+                    resource_type=rc_type,
+                    change_kind="gcp_authoritative_iam_wipe",
+                    terraform_actions=actions,
+                    target_name=target_name,
+                    cloud_provider="gcp",
+                    target_account=target_project,
+                    removed_members=removed,
+                    role=role,
+                    affected_resources=affected,
+                    raw_summary=f"Authoritative {rc_type} strips {role} from {len(removed)} member(s) on {target_name}: {', '.join(removed)}",
+                )
+            )
+    return findings
 
 
 def _diff_gcp_custom_role(rc: Dict[str, Any]) -> Optional[PlannedChange]:
@@ -444,7 +644,6 @@ def _diff_gcp_firewall(rc: Dict[str, Any]) -> List[PlannedChange]:
     after_cidrs = set(_as_list(after.get("source_ranges"))) if "delete" not in actions else set()
     removed_cidrs = sorted(before_cidrs - after_cidrs)
 
-    # Also catch disabling an active allow firewall (`disabled: false -> true`)
     was_disabled = bool(before.get("disabled", False))
     now_disabled = bool(after.get("disabled", False)) if "delete" not in actions else True
     if not removed_cidrs and (not was_disabled and now_disabled):
@@ -506,12 +705,18 @@ def parse_terraform_plan(plan_data: Dict[str, Any]) -> Tuple[List[PlannedChange]
             detected_account = _extract_account_from_obj(before) or _extract_account_from_obj(after)
 
         # AWS handlers
-        if rc_type in IAM_POLICY_TYPES:
+        if rc_type in IAM_POLICY_TYPES or rc_type in AWS_RESOURCE_POLICY_TYPES:
             diff = _diff_iam_policy(rc)
             if diff:
                 risky_changes.append(diff)
             else:
-                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive AWS IAM change)")
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive AWS policy change)")
+        elif rc_type == "aws_iam_role":
+            diff = _diff_aws_iam_role_trust(rc)
+            if diff:
+                risky_changes.append(diff)
+            else:
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: non-breaking IAM role update)")
         elif rc_type in ("aws_security_group", "aws_security_group_rule"):
             sg_diffs = _diff_security_group(rc)
             if sg_diffs:
@@ -519,6 +724,12 @@ def parse_terraform_plan(plan_data: Dict[str, Any]) -> Tuple[List[PlannedChange]
             else:
                 safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: additive AWS SG change)")
         # GCP handlers
+        elif rc_type in GCP_AUTHORITATIVE_POLICY_TYPES:
+            auth_diffs = _diff_gcp_authoritative_policy(rc)
+            if auth_diffs:
+                risky_changes.extend(auth_diffs)
+            else:
+                safe_summaries.append(f"{rc_addr} ({'/'.join(actions)}: non-narrowing GCP policy)")
         elif rc_type in GCP_IAM_MEMBER_TYPES:
             diff = _diff_gcp_iam_member(rc)
             if diff:

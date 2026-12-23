@@ -32,6 +32,14 @@ inputs:
     description: "GCP project ID for live Cloud Audit Logs lookup"
     required: false
     default: ""
+  cloudtrail_lake_id:
+    description: "Optional AWS CloudTrail Lake Event Data Store ID (for S3/DynamoDB Data Events & Organizations)"
+    required: false
+    default: ""
+  gcp_bq_table:
+    description: "Optional GCP BigQuery Cloud Audit Log sink table (project.dataset.table) for Data Access logs"
+    required: false
+    default: ""
   fail_threshold:
     description: "Fail the CI check if Blast-Radius Score >= threshold (0-100)"
     required: false
@@ -85,6 +93,12 @@ runs:
           fi
           if [ -n "${{ inputs.gcp_project }}" ]; then
             ARGS+=(--gcp-project "${{ inputs.gcp_project }}")
+          fi
+          if [ -n "${{ inputs.cloudtrail_lake_id }}" ]; then
+            ARGS+=(--cloudtrail-lake "${{ inputs.cloudtrail_lake_id }}")
+          fi
+          if [ -n "${{ inputs.gcp_bq_table }}" ]; then
+            ARGS+=(--gcp-bq-table "${{ inputs.gcp_bq_table }}")
           fi
         elif [ -n "${{ inputs.events_path }}" ]; then
           ARGS+=(--events "${{ inputs.events_path }}")

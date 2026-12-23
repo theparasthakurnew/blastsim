@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blastsim"
-version = "0.2.0"
-description = "Multi-Cloud Change Flight Simulator — simulate AWS & GCP Terraform IAM/firewall blast radius against live CloudTrail & Cloud Audit Logs before merge."
+version = "0.3.0"
+description = "Multi-Cloud Change Flight Simulator — simulate AWS & GCP Terraform IAM, resource policy & firewall blast radius against CloudTrail Lake & BigQuery Audit Logs."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.9"
@@ -29,8 +29,8 @@ dependencies = []
 
 [project.optional-dependencies]
 aws = ["boto3>=1.28.0"]
-gcp = ["google-cloud-logging>=3.8.0"]
-all = ["boto3>=1.28.0", "google-cloud-logging>=3.8.0"]
+gcp = ["google-cloud-logging>=3.8.0", "google-cloud-bigquery>=3.11.0"]
+all = ["boto3>=1.28.0", "google-cloud-logging>=3.8.0", "google-cloud-bigquery>=3.11.0"]
 dev = ["pytest>=7.0"]
 
 [project.scripts]

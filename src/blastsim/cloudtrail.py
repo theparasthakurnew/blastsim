@@ -1,4 +1,4 @@
-"""Runtime telemetry providers (AWS CloudTrail live lookup + offline/demo JSON)."""
+"""Runtime telemetry providers (AWS CloudTrail LookupEvents, CloudTrail Lake SQL, and offline JSON)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import datetime as dt
 import fnmatch
 import ipaddress
 import json
+import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -23,6 +25,9 @@ PROD_KEYWORDS = (
     "core",
     "order",
 )
+
+SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9-]+$")
+SAFE_EVENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 def _normalize_service(event_source: str) -> str:
@@ -71,7 +76,7 @@ def _extract_resource_arns(record: Dict[str, Any]) -> List[str]:
                 arns.append(f"arn:aws:s3:::{bucket}/{key}")
             else:
                 arns.append(f"arn:aws:s3:::{bucket}")
-        for arn_key in ("resourceArn", "secretId", "keyId", "queueUrl", "tableName"):
+        for arn_key in ("roleArn", "resourceArn", "secretId", "keyId", "queueUrl", "tableName"):
             if req.get(arn_key):
                 arns.append(str(req[arn_key]))
     if record.get("resourceArn"):
@@ -91,13 +96,133 @@ def _infer_tier(principal: str, account_id: str, resource_arn: str) -> str:
 
 
 def load_events_from_file(path: Path) -> List[Dict[str, Any]]:
-    """Load CloudTrail / VPC flow telemetry records from a JSON file."""
+    """Load CloudTrail / GCP Audit Logs / VPC flow telemetry records from a JSON file."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(raw, dict) and isinstance(raw.get("Records"), list):
         return raw["Records"]
     if isinstance(raw, list):
         return raw
     raise ValueError(f"Unsupported telemetry JSON format in '{path}'. Expected list or {{\"Records\": [...]}}.")
+
+
+def _extract_event_names(changes: Iterable[PlannedChange]) -> List[str]:
+    event_names: Set[str] = set()
+    for ch in changes:
+        for act in ch.removed_actions:
+            if ":" in act:
+                _, action_part = act.split(":", 1)
+                if "*" not in action_part and "?" not in action_part and SAFE_EVENT_RE.match(action_part):
+                    event_names.add(action_part)
+    return sorted(event_names)
+
+
+def build_cloudtrail_lake_sql(
+    event_data_store_id: str,
+    changes: Iterable[PlannedChange],
+    lookback_days: int = 30,
+    limit: int = 500,
+) -> str:
+    """Build a safe Trino SQL query for AWS CloudTrail Lake (supports Management + S3/DynamoDB/Lambda Data Events)."""
+    eds_id = event_data_store_id.strip()
+    if not SAFE_ID_RE.match(eds_id):
+        raise ValueError(f"Invalid CloudTrail Lake Event Data Store ID: '{event_data_store_id}'")
+
+    start_iso = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(lookback_days))).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+    event_names = _extract_event_names(changes)
+    where_clauses = [
+        f"eventTime >= '{start_iso}'",
+        "errorCode IS NULL",
+    ]
+    if event_names:
+        quoted = ", ".join(f"'{n}'" for n in event_names)
+        where_clauses.append(f"eventName IN ({quoted})")
+
+    where_sql = " AND ".join(where_clauses)
+    return (
+        "SELECT eventSource, eventName, userIdentity.arn AS principal_arn, "
+        "userIdentity.accountId AS account_id, "
+        "element_at(resources, 1).ARN AS resource_arn, "
+        "COUNT(*) AS call_count, MAX(eventTime) AS last_seen "
+        f"FROM {eds_id} "
+        f"WHERE {where_sql} "
+        "GROUP BY 1, 2, 3, 4, 5 "
+        "ORDER BY call_count DESC "
+        f"LIMIT {int(limit)}"
+    )
+
+
+def fetch_cloudtrail_lake_events(
+    event_data_store_id: str,
+    changes: Iterable[PlannedChange],
+    lookback_days: int = 30,
+    region: Optional[str] = None,
+    profile: Optional[str] = None,
+    timeout_seconds: int = 60,
+) -> List[Dict[str, Any]]:
+    """Query AWS CloudTrail Lake via read-only StartQuery/GetQueryResults (supports Data Events + Organizations)."""
+    try:
+        import boto3  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "CloudTrail Lake mode requires 'boto3'. Install it with: pip install 'blastsim[aws]'"
+        ) from exc
+
+    sql = build_cloudtrail_lake_sql(event_data_store_id, changes, lookback_days=lookback_days)
+    session_kwargs: Dict[str, Any] = {}
+    if profile:
+        session_kwargs["profile_name"] = profile
+    if region:
+        session_kwargs["region_name"] = region
+
+    ct = boto3.Session(**session_kwargs).client("cloudtrail")
+    start_resp = ct.start_query(QueryStatement=sql)
+    query_id = start_resp["QueryId"]
+
+    deadline = time.monotonic() + timeout_seconds
+    status = "RUNNING"
+    while time.monotonic() < deadline:
+        desc = ct.describe_query(QueryId=query_id)
+        status = desc.get("QueryStatus", "FAILED")
+        if status == "FINISHED":
+            break
+        if status in ("FAILED", "CANCELLED", "TIMED_OUT"):
+            raise RuntimeError(f"CloudTrail Lake query {query_id} ended with status {status}: {desc.get('ErrorMessage', '')}")
+        time.sleep(1.5)
+
+    if status != "FINISHED":
+        raise RuntimeError(f"CloudTrail Lake query {query_id} timed out after {timeout_seconds}s")
+
+    records: List[Dict[str, Any]] = []
+    next_token: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"QueryId": query_id, "MaxQueryResults": 500}
+        if next_token:
+            kwargs["NextToken"] = next_token
+        res = ct.get_query_results(**kwargs)
+        for row_items in res.get("QueryResultRows", []):
+            row: Dict[str, str] = {}
+            for col in row_items:
+                row.update(col)
+            records.append(
+                {
+                    "eventSource": row.get("eventSource", ""),
+                    "eventName": row.get("eventName", ""),
+                    "eventTime": row.get("last_seen", "recent"),
+                    "callCount": int(row.get("call_count") or 1),
+                    "resourceArn": row.get("resource_arn") or "*",
+                    "userIdentity": {
+                        "arn": row.get("principal_arn", ""),
+                        "accountId": row.get("account_id", "unknown"),
+                    },
+                }
+            )
+        next_token = res.get("NextToken")
+        if not next_token:
+            break
+
+    return records
 
 
 def fetch_live_cloudtrail_events(
@@ -126,19 +251,10 @@ def fetch_live_cloudtrail_events(
 
     end_time = dt.datetime.now(dt.timezone.utc)
     start_time = end_time - dt.timedelta(days=lookback_days)
-
-    # Extract concrete CloudTrail EventNames from removed IAM actions (e.g. s3:GetObject -> GetObject)
-    event_names: Set[str] = set()
-    for ch in changes:
-        for act in ch.removed_actions:
-            if ":" in act:
-                _, action_part = act.split(":", 1)
-                if "*" not in action_part and "?" not in action_part:
-                    event_names.add(action_part)
+    event_names = _extract_event_names(changes)
 
     records: List[Dict[str, Any]] = []
     if not event_names:
-        # Fallback: scan recent read/write events if only wildcards or SG changes exist
         resp = ct.lookup_events(StartTime=start_time, EndTime=end_time, MaxResults=50)
         for ev in resp.get("Events", []):
             raw_ct = ev.get("CloudTrailEvent")
@@ -149,7 +265,7 @@ def fetch_live_cloudtrail_events(
                     continue
         return records
 
-    for event_name in sorted(event_names):
+    for event_name in event_names:
         fetched = 0
         paginator = ct.get_paginator("lookup_events")
         pages = paginator.paginate(
@@ -187,9 +303,24 @@ def _resource_matches(policy_resources: List[str], event_arns: List[str]) -> boo
         for e_arn in event_arns:
             if e_arn == "*" or fnmatch.fnmatch(e_arn.lower(), p_res.lower()):
                 return True
-            # Handle bucket-level ARN vs bucket/* ARN
             if p_res.endswith("/*") and fnmatch.fnmatch(e_arn.lower(), p_res[:-2].lower()):
                 return True
+    return False
+
+
+def _principal_matches(removed_principals: List[str], caller_arn: str, caller_acct: str) -> bool:
+    if not removed_principals:
+        return True
+    c_arn = (caller_arn or "").lower()
+    c_acct = (caller_acct or "").lower()
+    for p in removed_principals:
+        pl = p.lower()
+        if pl == "*":
+            return True
+        if c_arn and (pl == c_arn or fnmatch.fnmatch(c_arn, pl) or (pl.endswith(":root") and c_acct and c_acct in pl)):
+            return True
+        if c_acct and c_acct != "unknown" and c_acct in pl:
+            return True
     return False
 
 
@@ -215,11 +346,7 @@ def match_runtime_callers(
     records: Iterable[Dict[str, Any]],
     target_account: str = "",
 ) -> Tuple[List[RuntimeCaller], Set[str]]:
-    """Correlate a PlannedChange against raw CloudTrail / Flow Log records.
-
-    Returns:
-        (aggregated_callers, matched_removed_items)
-    """
+    """Correlate an AWS PlannedChange against raw CloudTrail / Flow Log records."""
     effective_target_acct = change.target_account or target_account
     grouped: Dict[Tuple[str, str, str, str], RuntimeCaller] = {}
     matched_items: Set[str] = set()
@@ -283,10 +410,9 @@ def match_runtime_callers(
                 )
             continue
 
-        # Branch B: IAM policy action removal / resource narrowing matched against CloudTrail API events
-        if change.change_kind in ("iam_action_removed", "iam_resource_narrowed", "resource_deleted"):
+        # Branch B: IAM policy, Resource Policy (S3/KMS/SQS/SNS), or Role Trust Policy removals
+        if change.change_kind in ("iam_action_removed", "iam_resource_narrowed", "aws_iam_trust_removed", "resource_deleted"):
             if rec.get("errorCode"):
-                # Skip failed/denied calls; only live successful calls indicate breakage risk
                 continue
             event_source = _normalize_service(str(rec.get("eventSource") or ""))
             event_name = str(rec.get("eventName") or "")
@@ -306,8 +432,18 @@ def match_runtime_callers(
             if not _resource_matches(change.affected_resources, event_arns):
                 continue
 
-            matched_items.add(matched_pattern)
             principal, acct_id = _extract_principal(rec)
+            caller_arn = str((rec.get("userIdentity") or {}).get("arn") or "")
+            if change.removed_principals and not _principal_matches(change.removed_principals, caller_arn, acct_id):
+                continue
+
+            if change.change_kind == "aws_iam_trust_removed" and change.removed_principals:
+                for p in change.removed_principals:
+                    if _principal_matches([p], caller_arn, acct_id):
+                        matched_items.add(p)
+            else:
+                matched_items.add(matched_pattern)
+
             count = int(rec.get("callCount") or 1)
             last_seen = str(rec.get("eventTime") or "recent")
             primary_arn = event_arns[0]
